@@ -5,10 +5,46 @@ package com.spw.ai.assistant
 import com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.config.ConfigHelper
+import java.net.URI
 import java.nio.file.Path
 import java.nio.file.Paths
 
+enum class ApiProvider(
+    val id: String,
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String,
+    val requiresApiKey: Boolean = true
+) {
+    DEEPSEEK("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+    OPENAI("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+    GEMINI("gemini", "Gemini（Google）", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+    SILICONFLOW("siliconflow", "SiliconFlow（硅基流动）", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-72B-Instruct"),
+    QWEN("qwen", "通义千问（阿里云百炼）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+    ZHIPU("zhipu", "智谱 AI（BigModel）", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
+    MOONSHOT("moonshot", "Moonshot（Kimi）", "https://api.moonshot.cn/v1", "moonshot-v1-8k"),
+    OPENROUTER("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
+    OLLAMA("ollama", "本地 Ollama（免 Key）", "http://localhost:11434/v1", "qwen2.5:7b", requiresApiKey = false),
+    CUSTOM("custom", "自定义（手动填写 Base URL）", "https://api.openai.com/v1", "gpt-4o-mini");
+
+    override fun toString(): String = displayName
+
+    companion object {
+        fun fromId(id: String?): ApiProvider? =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
+
+        fun inferFromBaseUrl(baseUrl: String): ApiProvider {
+            val normalized = baseUrl.trim().trimEnd('/').lowercase()
+            if (normalized.isEmpty()) return DEEPSEEK
+            return entries.firstOrNull {
+                it != CUSTOM && it.defaultBaseUrl.trimEnd('/').lowercase() == normalized
+            } ?: CUSTOM
+        }
+    }
+}
+
 data class AiSettings(
+    val providerId: String = ApiProvider.DEEPSEEK.id,
     val baseUrl: String,
     val apiKey: String,
     val model: String,
@@ -16,6 +52,18 @@ data class AiSettings(
     val exportDir: String,
     val defaultPlaylistCount: Int
 ) {
+    val provider: ApiProvider
+        get() = ApiProvider.fromId(providerId) ?: ApiProvider.inferFromBaseUrl(baseUrl)
+
+    fun effectiveBaseUrl(): String {
+        val p = provider
+        return if (p != ApiProvider.CUSTOM) {
+            p.defaultBaseUrl
+        } else {
+            baseUrl.trim().ifEmpty { PluginConfig.DEFAULT_BASE_URL }
+        }
+    }
+
     fun resolveExportDir(): Path {
         val trimmed = exportDir.trim()
         if (trimmed.isNotEmpty()) {
@@ -24,9 +72,15 @@ data class AiSettings(
         val home = System.getProperty("user.home") ?: "."
         return Paths.get(home, "Music", "SPW-AI-Playlists")
     }
+
+    fun requiresApiKey(): Boolean {
+        if (!provider.requiresApiKey) return false
+        return !PluginConfig.isLocalEndpoint(effectiveBaseUrl())
+    }
 }
 
 object PluginConfig {
+    private const val KEY_PROVIDER = "api.provider"
     private const val KEY_BASE_URL = "api.base_url"
     private const val KEY_API_KEY = "api.key"
     private const val KEY_MODEL = "api.model"
@@ -34,9 +88,9 @@ object PluginConfig {
     private const val KEY_EXPORT_DIR = "playlist.export_dir"
     private const val KEY_DEFAULT_COUNT = "playlist.default_count"
 
-    private const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
-    private const val DEFAULT_MODEL = "gpt-4o-mini"
-    private const val DEFAULT_COUNT = 15
+    const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
+    const val DEFAULT_MODEL = "deepseek-chat"
+    const val DEFAULT_COUNT = 15
 
     @Volatile
     private var configHelper: ConfigHelper? = null
@@ -49,6 +103,14 @@ object PluginConfig {
         return created
     }
 
+    fun isLocalEndpoint(baseUrl: String): Boolean {
+        val raw = baseUrl.trim()
+        if (raw.isEmpty()) return false
+        val uri = runCatching { URI.create(raw) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase()?.trim('[', ']') ?: return false
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0"
+    }
+
     fun load(): AiSettings {
         val h = helper()
         runCatching { h.reload() }
@@ -59,10 +121,22 @@ object PluginConfig {
             is String -> rawCount.toDoubleOrNull()?.toInt()?.coerceIn(5, 50) ?: DEFAULT_COUNT
             else -> DEFAULT_COUNT
         }
+        val rawBaseUrl = h.get(KEY_BASE_URL, "").trim()
+        val rawProvider = h.get(KEY_PROVIDER, "").trim()
+        val provider = ApiProvider.fromId(rawProvider)
+            ?: if (rawBaseUrl.isNotEmpty()) ApiProvider.inferFromBaseUrl(rawBaseUrl) else ApiProvider.DEEPSEEK
+        val resolvedBaseUrl = if (provider != ApiProvider.CUSTOM) {
+            provider.defaultBaseUrl
+        } else {
+            rawBaseUrl.ifEmpty { DEFAULT_BASE_URL }
+        }
+        val resolvedModel = h.get(KEY_MODEL, "").trim().ifEmpty { provider.defaultModel }
+
         return AiSettings(
-            baseUrl = h.get(KEY_BASE_URL, DEFAULT_BASE_URL).trim().ifEmpty { DEFAULT_BASE_URL },
+            providerId = provider.id,
+            baseUrl = resolvedBaseUrl,
             apiKey = h.get(KEY_API_KEY, "").trim(),
-            model = h.get(KEY_MODEL, DEFAULT_MODEL).trim().ifEmpty { DEFAULT_MODEL },
+            model = resolvedModel,
             systemPrompt = h.get(KEY_SYSTEM_PROMPT, "").trim(),
             exportDir = h.get(KEY_EXPORT_DIR, "").trim(),
             defaultPlaylistCount = count
@@ -71,12 +145,33 @@ object PluginConfig {
 
     fun save(settings: AiSettings): Boolean {
         val h = helper()
-        h.set(KEY_BASE_URL, settings.baseUrl.trim())
+        val p = settings.provider
+        h.set(KEY_PROVIDER, p.id)
+        h.set(KEY_BASE_URL, settings.effectiveBaseUrl())
         h.set(KEY_API_KEY, settings.apiKey.trim())
-        h.set(KEY_MODEL, settings.model.trim())
+        h.set(KEY_MODEL, settings.model.trim().ifEmpty { p.defaultModel })
         h.set(KEY_SYSTEM_PROMPT, settings.systemPrompt.trim())
         h.set(KEY_EXPORT_DIR, settings.exportDir.trim())
         h.set(KEY_DEFAULT_COUNT, settings.defaultPlaylistCount.toDouble())
         return h.save()
+    }
+
+    fun updateModel(model: String): Boolean {
+        val current = load()
+        return save(current.copy(model = model.trim()))
+    }
+
+    fun applyPreset(preset: ApiPreset): AiSettings {
+        val current = load()
+        val p = ApiProvider.fromId(preset.providerId) ?: ApiProvider.inferFromBaseUrl(preset.baseUrl)
+        val updated = current.copy(
+            providerId = p.id,
+            baseUrl = if (p != ApiProvider.CUSTOM) p.defaultBaseUrl else preset.baseUrl.trim().ifEmpty { DEFAULT_BASE_URL },
+            apiKey = preset.apiKey.trim(),
+            model = preset.model.trim().ifEmpty { p.defaultModel },
+            systemPrompt = preset.systemPrompt.trim()
+        )
+        save(updated)
+        return updated
     }
 }

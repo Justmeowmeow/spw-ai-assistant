@@ -36,15 +36,23 @@ data class TrackEntry(
     }
 }
 
-class LibraryService {
+class LibraryService(
+    private val permissionChecker: () -> Boolean = {
+        WorkshopApi.manager.isPermissionGranted(PluginPermission.LIBRARY_READ)
+    },
+    private val tracksLoader: () -> List<MediaItem> = {
+        WorkshopApi.library.getAllTracks()
+            .toCompletableFuture()
+            .get(30, TimeUnit.SECONDS)
+    }
+) {
     @Volatile
     private var cachedTracks: List<TrackEntry> = emptyList()
 
     @Volatile
     private var lastLoadedAt: Long = 0L
 
-    fun hasLibraryReadPermission(): Boolean =
-        WorkshopApi.manager.isPermissionGranted(PluginPermission.LIBRARY_READ)
+    fun hasLibraryReadPermission(): Boolean = permissionChecker()
 
     fun getCachedCount(): Int = cachedTracks.size
 
@@ -56,9 +64,7 @@ class LibraryService {
             throw IllegalStateException("未授予曲库读取权限（library-read），请在 Salt Player 插件管理中勾选授权后重试。")
         }
         val items = try {
-            WorkshopApi.library.getAllTracks()
-                .toCompletableFuture()
-                .get(30, TimeUnit.SECONDS)
+            tracksLoader()
         } catch (e: Exception) {
             val cause = (e as? CompletionException)?.cause ?: e.cause ?: e
             if (cause is PluginPermissionDeniedException) {
@@ -225,38 +231,66 @@ class LibraryService {
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
             .map { it.lowercase() }
+            .distinct()
         val artistLower = artist.orEmpty().trim().lowercase()
         val genreLower = genre.orEmpty().trim().lowercase()
 
-        val matched = tracks.filter { entry ->
+        data class ScoredEntry(
+            val entry: TrackEntry,
+            val allMatched: Boolean,
+            val tokenHits: Int,
+            val primaryHits: Int
+        )
+
+        val matched = tracks.mapNotNull { entry ->
             val item = entry.item
-            if (favoritesOnly && !item.isFavorite) return@filter false
-            if (yearFrom != null && (item.year <= 0 || item.year < yearFrom)) return@filter false
-            if (yearTo != null && (item.year <= 0 || item.year > yearTo)) return@filter false
+            if (favoritesOnly && !item.isFavorite) return@mapNotNull null
+            if (yearFrom != null && (item.year <= 0 || item.year < yearFrom)) return@mapNotNull null
+            if (yearTo != null && (item.year <= 0 || item.year > yearTo)) return@mapNotNull null
             if (artistLower.isNotEmpty() && !item.artist.lowercase().contains(artistLower) &&
                 !item.albumArtist.lowercase().contains(artistLower)
             ) {
-                return@filter false
+                return@mapNotNull null
             }
             if (genreLower.isNotEmpty() && !item.genre.lowercase().contains(genreLower)) {
-                return@filter false
+                return@mapNotNull null
             }
             if (qTokens.isNotEmpty()) {
-                val haystack = "${item.title} ${item.artist} ${item.album} ${item.genre} ${item.year}".lowercase()
-                if (qTokens.none { haystack.contains(it) }) {
-                    return@filter false
-                }
+                val primary = "${item.title} ${item.artist}".lowercase()
+                val haystack = "$primary ${item.album} ${item.genre} ${item.year}".lowercase()
+                val tokenHits = qTokens.count { haystack.contains(it) }
+                if (tokenHits == 0) return@mapNotNull null
+                val primaryHits = qTokens.count { primary.contains(it) }
+                ScoredEntry(
+                    entry = entry,
+                    allMatched = tokenHits == qTokens.size,
+                    tokenHits = tokenHits,
+                    primaryHits = primaryHits
+                )
+            } else {
+                ScoredEntry(entry = entry, allMatched = true, tokenHits = 0, primaryHits = 0)
             }
-            true
         }
 
         if (matched.isEmpty()) {
             return "未检索到符合条件的歌曲。可以尝试放宽关键词、去掉曲风/年份限制，或调用 sample_tracks 随机浏览曲库。"
         }
 
-        val shown = matched.take(safeLimit)
+        val ordered = if (qTokens.isNotEmpty()) {
+            matched.sortedWith(
+                compareByDescending<ScoredEntry> { it.allMatched }
+                    .thenByDescending { it.tokenHits }
+                    .thenByDescending { it.primaryHits }
+                    .thenByDescending { it.entry.item.isFavorite }
+                    .thenBy { it.entry.index }
+            ).map { it.entry }
+        } else {
+            matched.map { it.entry }
+        }
+
+        val shown = ordered.take(safeLimit)
         val sb = StringBuilder()
-        sb.appendLine("共匹配到 ${matched.size} 首歌曲（展示前 ${shown.size} 首）：")
+        sb.appendLine("共匹配到 ${ordered.size} 首歌曲（展示前 ${shown.size} 首）：")
         shown.forEach { sb.appendLine(it.formatCompact()) }
         return sb.toString()
     }

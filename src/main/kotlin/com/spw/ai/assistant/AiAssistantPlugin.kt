@@ -17,7 +17,8 @@ class AiAssistantPlugin(
     override fun start() {
         val libraryService = LibraryService()
         val openAiClient = OpenAiClient(libraryService)
-        chatWindow = AiChatWindow(libraryService, openAiClient)
+        val dataStore = LocalDataStore()
+        chatWindow = AiChatWindow(libraryService, openAiClient, dataStore)
 
         if (WorkshopApi.manager.isPermissionGranted(PluginPermission.KEY_BINDINGS)) {
             keyBindings.register(
@@ -56,6 +57,28 @@ class AiAssistantPlugin(
                 return
             }
             window.showWindow()
+        }
+
+        @JvmStatic
+        @JvmName("fetchAndPickModel")
+        fun fetchAndPickModel() {
+            val window = chatWindow
+            if (window == null) {
+                WorkshopApi.ui.toast("AI 音乐助手尚未启动，请确认插件已启用", WorkshopApi.Ui.ToastType.Warning)
+                return
+            }
+            window.fetchAndPickModelFromSettings()
+        }
+
+        @JvmStatic
+        @JvmName("testApiConnection")
+        fun testApiConnection() {
+            val window = chatWindow
+            if (window == null) {
+                WorkshopApi.ui.toast("AI 音乐助手尚未启动，请确认插件已启用", WorkshopApi.Ui.ToastType.Warning)
+                return
+            }
+            window.testConnectionFromSettings()
         }
     }
 }

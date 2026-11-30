@@ -5,25 +5,70 @@
       "config": "config.json",
       "preferences": [
         {
-          "key": "api.base_url",
-          "type": "edittext",
-          "title": "API Base URL",
-          "summary": "兼容 OpenAI 格式的接口地址，例如 https://api.openai.com/v1 或 https://api.deepseek.com/v1",
-          "default_value": "https://api.openai.com/v1"
+          "key": "api.provider",
+          "type": "list",
+          "title": "模型厂商",
+          "summary": "选择模型服务商（自动匹配接口地址，无需手填 Base URL）",
+          "entries": [
+            "DeepSeek",
+            "OpenAI",
+            "Gemini（Google）",
+            "SiliconFlow（硅基流动）",
+            "通义千问（阿里云百炼）",
+            "智谱 AI（BigModel）",
+            "Moonshot（Kimi）",
+            "OpenRouter",
+            "本地 Ollama（免 Key）",
+            "自定义（使用下方 Base URL）"
+          ],
+          "entry_values": [
+            "deepseek",
+            "openai",
+            "gemini",
+            "siliconflow",
+            "qwen",
+            "zhipu",
+            "moonshot",
+            "openrouter",
+            "ollama",
+            "custom"
+          ],
+          "default_value": "deepseek"
         },
         {
           "key": "api.key",
           "type": "edittext",
           "title": "API Key",
-          "summary": "你的模型服务 API 密钥（仅保存在本地插件配置文件中）",
+          "summary": "你的模型服务 API 密钥（本地 Ollama 可留空，仅保存在本地配置文件中）",
           "default_value": ""
         },
         {
           "key": "api.model",
           "type": "edittext",
           "title": "模型名称",
-          "summary": "例如 gpt-4o-mini、deepseek-chat、gemini-2.5-flash 等",
-          "default_value": "gpt-4o-mini"
+          "summary": "留空将自动使用所选厂商默认模型，也可点击下方「获取并选择模型」拉取列表",
+          "default_value": "deepseek-chat"
+        },
+        {
+          "type": "button",
+          "title": "获取并选择模型",
+          "summary": "从当前厂商接口自动拉取可用模型列表并一键填入",
+          "arrow_type": "none",
+          "on_click": "com.spw.ai.assistant.AiAssistantPlugin.fetchAndPickModel"
+        },
+        {
+          "type": "button",
+          "title": "测试 API 连接",
+          "summary": "检测当前厂商、API Key 与模型是否可以正常连通",
+          "arrow_type": "none",
+          "on_click": "com.spw.ai.assistant.AiAssistantPlugin.testApiConnection"
+        },
+        {
+          "key": "api.base_url",
+          "type": "edittext",
+          "title": "自定义 API Base URL（仅厂商选“自定义”时生效）",
+          "summary": "仅当你使用自建中转或非列表内服务商时填写，例如 https://your-proxy/v1",
+          "default_value": ""
         },
         {
           "key": "api.system_prompt",

@@ -2,11 +2,14 @@ package com.spw.ai.assistant
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
+import java.nio.charset.StandardCharsets
+import java.util.TreeMap
+import java.util.concurrent.atomic.AtomicReference
 
 data class PlaylistProposal(
     val title: String,
@@ -16,29 +19,196 @@ data class PlaylistProposal(
 
 data class ChatReply(
     val text: String,
-    val proposal: PlaylistProposal?
+    val proposal: PlaylistProposal?,
+    val streamed: Boolean = false
 )
+
+internal data class StreamCompletionResult(
+    val content: String,
+    val toolCalls: JSONArray?,
+    val streamedText: Boolean
+)
+
+internal class SseAccumulator {
+    private val contentBuilder = StringBuilder()
+    private val toolCallsByIndex = TreeMap<Int, ToolCallBuilder>()
+    var streamedText: Boolean = false
+        private set
+    var sawReasoning: Boolean = false
+        private set
+
+    private class ToolCallBuilder {
+        var id: String = ""
+        var type: String = "function"
+        var name: String = ""
+        val arguments = StringBuilder()
+    }
+
+    fun acceptDataLine(
+        data: String,
+        onDelta: (String) -> Unit,
+        onReasoning: () -> Unit = {}
+    ): Boolean {
+        val trimmed = data.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed == "[DONE]") return true
+
+        val chunk = runCatching { JSONObject(trimmed) }.getOrNull() ?: return false
+        val choices = chunk.optJSONArray("choices") ?: return false
+        if (choices.length() == 0) return false
+
+        val choice = choices.optJSONObject(0) ?: return false
+        val delta = choice.optJSONObject("delta") ?: choice.optJSONObject("message") ?: return false
+
+        val reasoning = delta.optString("reasoning_content", "")
+        if (reasoning.isNotEmpty() && !sawReasoning && contentBuilder.isEmpty()) {
+            sawReasoning = true
+            onReasoning()
+        }
+
+        val contentPiece = if (delta.isNull("content")) "" else delta.optString("content", "")
+        if (contentPiece.isNotEmpty()) {
+            contentBuilder.append(contentPiece)
+            streamedText = true
+            onDelta(contentPiece)
+        }
+
+        val deltaToolCalls = delta.optJSONArray("tool_calls")
+        if (deltaToolCalls != null) {
+            for (i in 0 until deltaToolCalls.length()) {
+                val tc = deltaToolCalls.optJSONObject(i) ?: continue
+                val idx = tc.optInt("index", i)
+                val builder = toolCallsByIndex.getOrPut(idx) { ToolCallBuilder() }
+                val id = tc.optString("id", "")
+                if (id.isNotEmpty()) builder.id = id
+                val type = tc.optString("type", "")
+                if (type.isNotEmpty()) builder.type = type
+                val fn = tc.optJSONObject("function")
+                if (fn != null) {
+                    val fnName = fn.optString("name", "")
+                    if (fnName.isNotEmpty()) builder.name += fnName
+                    val fnArgs = fn.optString("arguments", "")
+                    if (fnArgs.isNotEmpty()) builder.arguments.append(fnArgs)
+                }
+            }
+        }
+        return false
+    }
+
+    fun build(): StreamCompletionResult {
+        val toolCalls = if (toolCallsByIndex.isEmpty()) {
+            null
+        } else {
+            JSONArray().apply {
+                for ((idx, b) in toolCallsByIndex) {
+                    put(
+                        JSONObject()
+                            .put("id", b.id.ifBlank { "call_$idx" })
+                            .put("type", b.type.ifBlank { "function" })
+                            .put(
+                                "function",
+                                JSONObject()
+                                    .put("name", b.name)
+                                    .put("arguments", b.arguments.toString().ifBlank { "{}" })
+                            )
+                    )
+                }
+            }
+        }
+        return StreamCompletionResult(
+            content = contentBuilder.toString().trim(),
+            toolCalls = toolCalls,
+            streamedText = streamedText
+        )
+    }
+}
 
 class OpenAiClient(
     private val libraryService: LibraryService
 ) {
-    private val httpClient: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(20))
-        .build()
-
     private val conversationHistory = mutableListOf<JSONObject>()
+    private val activeConnection = AtomicReference<HttpURLConnection?>(null)
 
+    fun cancelActiveConnection() {
+        runCatching { activeConnection.getAndSet(null)?.disconnect() }
+    }
+
+    @Synchronized
     fun clearHistory() {
         conversationHistory.clear()
+    }
+
+    @Synchronized
+    fun exportHistory(): List<JSONObject> =
+        conversationHistory.map { JSONObject(it.toString()) }
+
+    @Synchronized
+    fun restoreHistory(messages: List<JSONObject>) {
+        conversationHistory.clear()
+        for (m in messages.takeLast(MAX_HISTORY_MESSAGES)) {
+            conversationHistory.add(JSONObject(m.toString()))
+        }
+    }
+
+    fun fetchModels(settings: AiSettings): List<String> {
+        if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
+            throw IllegalStateException("请先填写 API Key 再获取模型列表（本地 Ollama 可留空）。")
+        }
+        val endpoint = resolveModelsEndpoint(settings.effectiveBaseUrl())
+        val conn = openConnection(
+            url = endpoint,
+            method = "GET",
+            apiKey = settings.apiKey,
+            accept = "application/json",
+            connectTimeoutMs = 15_000,
+            readTimeoutMs = 30_000
+        )
+        return try {
+            val status = conn.responseCode
+            val body = readResponseBody(conn, status)
+            if (status !in 200..299) {
+                val errMsg = extractErrorMessage(body).ifBlank { "HTTP $status" }
+                throw IllegalStateException("获取模型列表失败（$status）：$errMsg")
+            }
+            parseModelIds(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun testConnection(settings: AiSettings): String {
+        if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
+            throw IllegalStateException("请先填写 API Key（本地 Ollama 可留空）。")
+        }
+        val startedAt = System.currentTimeMillis()
+        val body = JSONObject()
+            .put("model", settings.model)
+            .put(
+                "messages",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("content", "hi")
+                )
+            )
+            .put("max_tokens", 8)
+            .put("stream", false)
+
+        val response = postChatCompletionNonStream(settings, body, allowToolFallback = false)
+        val elapsed = System.currentTimeMillis() - startedAt
+        val modelUsed = response.optString("model", settings.model).ifBlank { settings.model }
+        return "连接成功（模型：$modelUsed，耗时 ${elapsed}ms）"
     }
 
     fun sendMessage(
         userMessage: String,
         settings: AiSettings,
-        onStatus: (String) -> Unit
+        onStatus: (String) -> Unit,
+        onDelta: (String) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
     ): ChatReply {
-        if (settings.apiKey.isBlank()) {
-            throw IllegalStateException("请先填写 API Key（点击顶部“API 设置”或在 SPW 插件设置页配置）。")
+        if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
+            throw IllegalStateException("请先填写 API Key（点击顶部“API 设置”或在 SPW 插件设置页配置；本地 Ollama 可留空）。")
         }
 
         // 确保曲库在对话前至少加载一次，便于工具调用与编号映射
@@ -52,34 +222,40 @@ class OpenAiClient(
 
         val workingMessages = mutableListOf<JSONObject>()
         workingMessages.add(JSONObject().put("role", "system").put("content", systemPrompt))
-        workingMessages.addAll(conversationHistory)
+        synchronized(this) {
+            workingMessages.addAll(conversationHistory)
+        }
         workingMessages.add(userObj)
 
         var latestProposal: PlaylistProposal? = null
 
         return try {
-            val finalReply = runToolLoop(
+            val (finalReply, streamed) = runToolLoop(
                 workingMessages = workingMessages,
                 settings = settings,
                 onStatus = onStatus,
+                onDelta = onDelta,
+                isCancelled = isCancelled,
                 onProposal = { latestProposal = it }
             )
             // 如果模型没调用 propose_playlist，尝试从回复文本中兜底解析 [TRACKS: 1, 2, 3]
             if (latestProposal == null) {
                 latestProposal = parseFallbackProposal(finalReply)
             }
-            conversationHistory.add(userObj)
-            conversationHistory.add(JSONObject().put("role", "assistant").put("content", finalReply))
-            trimHistory()
-            ChatReply(finalReply, latestProposal)
+            recordTurn(userObj, finalReply)
+            ChatReply(finalReply, latestProposal, streamed = streamed)
         } catch (e: ToolUnsupportedException) {
             onStatus("当前模型不支持 Tool Calling，自动切换为兼容模式...")
-            val fallbackReply = runFallbackMode(userMessage, settings, onStatus)
+            val (fallbackReply, streamed) = runFallbackMode(
+                userMessage = userMessage,
+                settings = settings,
+                onStatus = onStatus,
+                onDelta = onDelta,
+                isCancelled = isCancelled
+            )
             val proposal = parseFallbackProposal(fallbackReply)
-            conversationHistory.add(userObj)
-            conversationHistory.add(JSONObject().put("role", "assistant").put("content", fallbackReply))
-            trimHistory()
-            ChatReply(fallbackReply, proposal)
+            recordTurn(userObj, fallbackReply)
+            ChatReply(fallbackReply, proposal, streamed = streamed)
         }
     }
 
@@ -87,37 +263,49 @@ class OpenAiClient(
         workingMessages: MutableList<JSONObject>,
         settings: AiSettings,
         onStatus: (String) -> Unit,
+        onDelta: (String) -> Unit,
+        isCancelled: () -> Boolean,
         onProposal: (PlaylistProposal) -> Unit
-    ): String {
+    ): Pair<String, Boolean> {
         val tools = buildToolsSchema()
         val maxRounds = 6
+        var anyStreamed = false
 
         for (round in 1..maxRounds) {
+            checkCancelled(isCancelled)
             onStatus(if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
             val body = JSONObject()
                 .put("model", settings.model)
                 .put("messages", JSONArray(workingMessages))
                 .put("tools", tools)
                 .put("tool_choice", "auto")
+                .put("stream", true)
 
-            val responseJson = postChatCompletion(settings, body, allowToolFallback = true)
-            val choice = responseJson.getJSONArray("choices").getJSONObject(0)
-            val message = choice.getJSONObject("message")
-            val toolCalls = message.optJSONArray("tool_calls")
+            val result = postChatCompletionStream(
+                settings = settings,
+                body = body,
+                allowToolFallback = true,
+                onDelta = onDelta,
+                onReasoning = { onStatus("正在深度思考...") },
+                isCancelled = isCancelled
+            )
+            if (result.streamedText) anyStreamed = true
 
+            val toolCalls = result.toolCalls
             if (toolCalls == null || toolCalls.length() == 0) {
-                val content = message.optString("content", "").trim()
-                return content.ifEmpty { "已完成处理。" }
+                val content = result.content.ifEmpty { "已完成处理。" }
+                return content to anyStreamed
             }
 
             // 将 assistant 的 tool_calls 消息加入上下文
             val assistantMsg = JSONObject()
                 .put("role", "assistant")
-                .put("content", if (message.isNull("content")) JSONObject.NULL else message.optString("content", ""))
+                .put("content", result.content.ifEmpty { JSONObject.NULL })
                 .put("tool_calls", toolCalls)
             workingMessages.add(assistantMsg)
 
             for (i in 0 until toolCalls.length()) {
+                checkCancelled(isCancelled)
                 val tc = toolCalls.getJSONObject(i)
                 val callId = tc.optString("id", "call_$i")
                 val func = tc.getJSONObject("function")
@@ -135,25 +323,33 @@ class OpenAiClient(
             }
         }
 
-        // 达到最大轮次后做一次纯文本总结
+        // 达到最大轮次后做一次纯文本流式总结
+        checkCancelled(isCancelled)
         onStatus("正在生成最终回复...")
         val summaryBody = JSONObject()
             .put("model", settings.model)
             .put("messages", JSONArray(workingMessages))
-        val summaryJson = postChatCompletion(settings, summaryBody, allowToolFallback = false)
-        return summaryJson.getJSONArray("choices")
-            .getJSONObject(0)
-            .getJSONObject("message")
-            .optString("content", "")
-            .trim()
-            .ifEmpty { "已完成曲库分析。" }
+            .put("stream", true)
+        val summaryResult = postChatCompletionStream(
+            settings = settings,
+            body = summaryBody,
+            allowToolFallback = false,
+            onDelta = onDelta,
+            onReasoning = { onStatus("正在深度思考...") },
+            isCancelled = isCancelled
+        )
+        if (summaryResult.streamedText) anyStreamed = true
+        return summaryResult.content.ifEmpty { "已完成曲库分析。" } to anyStreamed
     }
 
     private fun runFallbackMode(
         userMessage: String,
         settings: AiSettings,
-        onStatus: (String) -> Unit
-    ): String {
+        onStatus: (String) -> Unit,
+        onDelta: (String) -> Unit,
+        isCancelled: () -> Boolean
+    ): Pair<String, Boolean> {
+        checkCancelled(isCancelled)
         val summary = libraryService.buildLibrarySummary()
         val current = libraryService.getCurrentPlayingSummary()
         val candidates = libraryService.sampleTracks(count = 60)
@@ -172,19 +368,25 @@ class OpenAiClient(
 
         val msgs = mutableListOf<JSONObject>()
         msgs.add(JSONObject().put("role", "system").put("content", fallbackSystem))
-        msgs.addAll(conversationHistory)
+        synchronized(this) {
+            msgs.addAll(conversationHistory)
+        }
         msgs.add(JSONObject().put("role", "user").put("content", userMessage))
 
         onStatus("正在思考（兼容模式）...")
         val body = JSONObject()
             .put("model", settings.model)
             .put("messages", JSONArray(msgs))
-        val json = postChatCompletion(settings, body, allowToolFallback = false)
-        return json.getJSONArray("choices")
-            .getJSONObject(0)
-            .getJSONObject("message")
-            .optString("content", "")
-            .trim()
+            .put("stream", true)
+        val result = postChatCompletionStream(
+            settings = settings,
+            body = body,
+            allowToolFallback = false,
+            onDelta = onDelta,
+            onReasoning = { onStatus("正在深度思考...") },
+            isCancelled = isCancelled
+        )
+        return result.content.ifEmpty { "已完成回复。" } to result.streamedText
     }
 
     private fun executeTool(
@@ -256,45 +458,217 @@ class OpenAiClient(
         }
     }
 
-    private fun postChatCompletion(
+    private fun openConnection(
+        url: String,
+        method: String,
+        apiKey: String,
+        accept: String,
+        connectTimeoutMs: Int = 20_000,
+        readTimeoutMs: Int = 120_000
+    ): HttpURLConnection {
+        val conn = URI.create(url).toURL().openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = connectTimeoutMs
+        conn.readTimeout = readTimeoutMs
+        conn.useCaches = false
+        conn.setRequestProperty("Accept", accept)
+        if (method == "POST") {
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        if (apiKey.isNotBlank()) {
+            conn.setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        return conn
+    }
+
+    private fun writeRequestBody(conn: HttpURLConnection, body: JSONObject) {
+        val bytes = body.toString().toByteArray(StandardCharsets.UTF_8)
+        conn.outputStream.use { os ->
+            os.write(bytes)
+            os.flush()
+        }
+    }
+
+    private fun readResponseBody(conn: HttpURLConnection, status: Int): String {
+        val stream: InputStream? = if (status in 200..299) conn.inputStream else conn.errorStream
+        if (stream == null) return ""
+        return stream.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+    }
+
+    private fun postChatCompletionNonStream(
         settings: AiSettings,
         body: JSONObject,
         allowToolFallback: Boolean
     ): JSONObject {
-        val endpoint = resolveEndpoint(settings.baseUrl)
-        val request = HttpRequest.newBuilder()
-            .uri(URI.create(endpoint))
-            .timeout(Duration.ofSeconds(120))
-            .header("Content-Type", "application/json; charset=utf-8")
-            .header("Authorization", "Bearer ${settings.apiKey}")
-            .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-            .build()
-
-        val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
-        val status = response.statusCode()
-        val respBody = response.body().orEmpty()
-
-        if (status !in 200..299) {
-            val lower = respBody.lowercase()
-            if (allowToolFallback && status in 400..422 &&
-                (lower.contains("tool") || lower.contains("function"))
-            ) {
-                throw ToolUnsupportedException(respBody)
-            }
-            val errMsg = extractErrorMessage(respBody).ifBlank { "HTTP $status" }
-            throw IllegalStateException("API 请求失败（$status）：$errMsg")
+        val endpoint = resolveEndpoint(settings.effectiveBaseUrl())
+        val conn = openConnection(
+            url = endpoint,
+            method = "POST",
+            apiKey = settings.apiKey,
+            accept = "application/json",
+            connectTimeoutMs = 15_000,
+            readTimeoutMs = 30_000
+        )
+        return try {
+            writeRequestBody(conn, body)
+            val status = conn.responseCode
+            val respBody = readResponseBody(conn, status)
+            handleHttpErrorIfNeeded(status, respBody, allowToolFallback)
+            JSONObject(respBody)
+        } finally {
+            conn.disconnect()
         }
-
-        return JSONObject(respBody)
     }
 
-    private fun resolveEndpoint(baseUrl: String): String {
+    private fun postChatCompletionStream(
+        settings: AiSettings,
+        body: JSONObject,
+        allowToolFallback: Boolean,
+        onDelta: (String) -> Unit,
+        onReasoning: () -> Unit,
+        isCancelled: () -> Boolean
+    ): StreamCompletionResult {
+        val endpoint = resolveEndpoint(settings.effectiveBaseUrl())
+        val conn = openConnection(
+            url = endpoint,
+            method = "POST",
+            apiKey = settings.apiKey,
+            accept = "text/event-stream, application/json"
+        )
+        activeConnection.set(conn)
+        try {
+            checkCancelled(isCancelled)
+            writeRequestBody(conn, body)
+            val status = conn.responseCode
+            val contentType = conn.contentType.orEmpty().lowercase()
+
+            if (status !in 200..299) {
+                val errBody = readResponseBody(conn, status)
+                handleHttpErrorIfNeeded(status, errBody, allowToolFallback)
+            }
+
+            conn.inputStream.use { inputStream ->
+                // 兼容部分忽略 stream=true 直接返回完整 JSON 的代理服务
+                if (contentType.contains("application/json")) {
+                    val raw = inputStream.readBytes().toString(StandardCharsets.UTF_8)
+                    return parseNonStreamResponse(raw, onDelta)
+                }
+
+                val accumulator = SseAccumulator()
+                val reader = BufferedReader(InputStreamReader(inputStream, StandardCharsets.UTF_8))
+                var firstNonEmptyLine: String? = null
+                val rawFallback = StringBuilder()
+
+                while (true) {
+                    checkCancelled(isCancelled)
+                    val line = reader.readLine() ?: break
+                    if (firstNonEmptyLine == null && line.isNotBlank()) {
+                        firstNonEmptyLine = line.trim()
+                    }
+                    // 如果响应不是 SSE 而是裸 JSON（无 content-type 声明）
+                    if (firstNonEmptyLine != null && firstNonEmptyLine.startsWith("{")) {
+                        rawFallback.append(line).append('\n')
+                        continue
+                    }
+                    if (line.startsWith("data:")) {
+                        val data = line.removePrefix("data:")
+                        val done = accumulator.acceptDataLine(data, onDelta, onReasoning)
+                        if (done) break
+                    }
+                }
+
+                if (rawFallback.isNotEmpty()) {
+                    return parseNonStreamResponse(rawFallback.toString(), onDelta)
+                }
+                return accumulator.build()
+            }
+        } finally {
+            activeConnection.compareAndSet(conn, null)
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private fun parseNonStreamResponse(raw: String, onDelta: (String) -> Unit): StreamCompletionResult {
+        val json = JSONObject(raw)
+        val choice = json.getJSONArray("choices").getJSONObject(0)
+        val message = choice.getJSONObject("message")
+        val toolCalls = message.optJSONArray("tool_calls")
+        val content = if (message.isNull("content")) "" else message.optString("content", "").trim()
+        val streamed = if (content.isNotEmpty() && (toolCalls == null || toolCalls.length() == 0)) {
+            onDelta(content)
+            true
+        } else {
+            false
+        }
+        return StreamCompletionResult(content = content, toolCalls = toolCalls, streamedText = streamed)
+    }
+
+    private fun handleHttpErrorIfNeeded(status: Int, respBody: String, allowToolFallback: Boolean) {
+        if (status in 200..299) return
+        val lower = respBody.lowercase()
+        if (allowToolFallback && status in 400..422 &&
+            (lower.contains("tool") || lower.contains("function"))
+        ) {
+            throw ToolUnsupportedException(respBody)
+        }
+        val errMsg = extractErrorMessage(respBody).ifBlank { "HTTP $status" }
+        throw IllegalStateException("API 请求失败（$status）：$errMsg")
+    }
+
+    private fun checkCancelled(isCancelled: () -> Boolean) {
+        if (isCancelled() || Thread.currentThread().isInterrupted) {
+            throw InterruptedException("请求已取消")
+        }
+    }
+
+    @Synchronized
+    private fun recordTurn(userObj: JSONObject, assistantReply: String) {
+        conversationHistory.add(userObj)
+        conversationHistory.add(JSONObject().put("role", "assistant").put("content", assistantReply))
+        trimHistory()
+    }
+
+    internal fun resolveEndpoint(baseUrl: String): String {
         val trimmed = baseUrl.trim().trimEnd('/')
         return if (trimmed.endsWith("/chat/completions")) {
             trimmed
         } else {
             "$trimmed/chat/completions"
         }
+    }
+
+    internal fun resolveModelsEndpoint(baseUrl: String): String {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        val base = if (trimmed.endsWith("/chat/completions")) {
+            trimmed.removeSuffix("/chat/completions")
+        } else {
+            trimmed
+        }
+        return if (base.endsWith("/models")) base else "$base/models"
+    }
+
+    internal fun parseModelIds(rawJson: String): List<String> {
+        val obj = JSONObject(rawJson)
+        val ids = LinkedHashSet<String>()
+        val dataArr = obj.optJSONArray("data")
+        if (dataArr != null) {
+            for (i in 0 until dataArr.length()) {
+                val item = dataArr.optJSONObject(i) ?: continue
+                val id = item.optString("id", "").trim()
+                if (id.isNotEmpty()) ids.add(id)
+            }
+        }
+        // 兼容 Ollama / 部分兼容端点返回 models[].name 或 models[].id
+        val modelsArr = obj.optJSONArray("models")
+        if (modelsArr != null) {
+            for (i in 0 until modelsArr.length()) {
+                val item = modelsArr.optJSONObject(i) ?: continue
+                val id = item.optString("id", "").ifBlank { item.optString("name", "") }.trim()
+                if (id.isNotEmpty()) ids.add(id)
+            }
+        }
+        return ids.sorted()
     }
 
     private fun extractErrorMessage(raw: String): String {
@@ -404,7 +778,7 @@ class OpenAiClient(
     private fun prop(type: String, description: String): JSONObject =
         JSONObject().put("type", type).put("description", description)
 
-    private fun parseFallbackProposal(replyText: String): PlaylistProposal? {
+    internal fun parseFallbackProposal(replyText: String): PlaylistProposal? {
         val regex = Regex("""\[TRACKS:\s*([0-9,\s#]+)]""", RegexOption.IGNORE_CASE)
         val match = regex.find(replyText) ?: return null
         val indices = Regex("""\d+""").findAll(match.groupValues[1])
@@ -420,11 +794,14 @@ class OpenAiClient(
     }
 
     private fun trimHistory() {
-        val maxMessages = 20
-        while (conversationHistory.size > maxMessages) {
+        while (conversationHistory.size > MAX_HISTORY_MESSAGES) {
             conversationHistory.removeAt(0)
         }
     }
 
     private class ToolUnsupportedException(message: String) : RuntimeException(message)
+
+    companion object {
+        private const val MAX_HISTORY_MESSAGES = 20
+    }
 }
