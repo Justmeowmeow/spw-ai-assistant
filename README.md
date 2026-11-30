@@ -16,7 +16,7 @@
 
 ## 快速上手
 
-1. 在 Salt Player for Windows 的「创意工坊 / Mod 管理」中导入 `.spmod` 插件包并启用。
+1. 前往 [Releases](https://github.com/Justmeowmeow/spw-ai-assistant/releases) 下载最新的 `.spmod` 插件包，在 Salt Player for Windows 的「创意工坊 / Mod 管理」中本地导入并启用。
 2. 勾选授予本插件的 `library-read` 与 `key-bindings` 权限。
 3. 在插件设置页或按 `Ctrl + Alt + A` 打开助手窗口点击「API 设置」：
    - 选择 **模型厂商**（如 DeepSeek、OpenAI 或本地 Ollama）；
@@ -28,23 +28,3 @@
 - `library-read`：只读访问本地曲库元数据与当前播放歌曲信息，不对本地音频文件或 SPW 数据库执行任何写入操作。
 - `key-bindings`：注册打开 AI 助手窗口的应用内快捷键。
 - **隐私与密钥安全**：插件不内置任何第三方中转服务器，仅在你主动提问时将必要的曲库统计或检索结果发送至你配置的 API 地址；API Key、多组预设与本地历史仅保存在本机配置目录（`~/.spw-ai-assistant/` 与 SPW 插件配置目录）中，请妥善保管，切勿将配置文件公开分享。
-
-## 本地构建与测试
-
-前置要求：安装 **JDK 25**（或任意 JDK 17+，Gradle 会通过 Foojay Toolchain 自动下载 JDK 25）。
-
-在项目根目录执行：
-
-```powershell
-# 构建 .spmod 插件包
-.\gradlew.bat plugin
-
-# 运行单元测试
-.\gradlew.bat test
-```
-
-构建产物位于：
-
-```text
-build/libs/plugin-com.spw.ai.assistant-1.1.0.spmod
-```
