@@ -1,0 +1,66 @@
+{
+  "configs": [
+    {
+      "title": "AI 接口配置",
+      "config": "config.json",
+      "preferences": [
+        {
+          "key": "api.base_url",
+          "type": "edittext",
+          "title": "API Base URL",
+          "summary": "兼容 OpenAI 格式的接口地址，例如 https://api.openai.com/v1 或 https://api.deepseek.com/v1",
+          "default_value": "https://api.openai.com/v1"
+        },
+        {
+          "key": "api.key",
+          "type": "edittext",
+          "title": "API Key",
+          "summary": "你的模型服务 API 密钥（仅保存在本地插件配置文件中）",
+          "default_value": ""
+        },
+        {
+          "key": "api.model",
+          "type": "edittext",
+          "title": "模型名称",
+          "summary": "例如 gpt-4o-mini、deepseek-chat、gemini-2.5-flash 等",
+          "default_value": "gpt-4o-mini"
+        },
+        {
+          "key": "api.system_prompt",
+          "type": "edittext",
+          "title": "自定义系统提示词（可选）",
+          "summary": "留空则使用内置音乐助手提示词",
+          "default_value": ""
+        }
+      ]
+    },
+    {
+      "title": "歌单与助手",
+      "config": "config.json",
+      "preferences": [
+        {
+          "key": "playlist.export_dir",
+          "type": "edittext",
+          "title": "M3U8 导出目录（可选）",
+          "summary": "留空默认导出到：用户目录/Music/SPW-AI-Playlists",
+          "default_value": ""
+        },
+        {
+          "key": "playlist.default_count",
+          "type": "seekbar",
+          "title": "默认推荐歌曲数",
+          "default_value": 15.0,
+          "min": 5.0,
+          "max": 50.0
+        },
+        {
+          "type": "button",
+          "title": "打开 AI 音乐助手窗口",
+          "summary": "打开对话窗口进行品味问答与 AI 选歌（也可使用快捷键 Ctrl+Alt+A）",
+          "arrow_type": "none",
+          "on_click": "com.spw.ai.assistant.AiAssistantPlugin.openChatWindow"
+        }
+      ]
+    }
+  ]
+}

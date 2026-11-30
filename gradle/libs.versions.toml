@@ -1,0 +1,12 @@
+[versions]
+kotlin = "2.4.20"
+spw-workshop-api = "0.1.0-dev24"
+org-json = "20250107"
+
+[libraries]
+spw-workshop-api = { group = "com.github.Moriafly", name = "spw-workshop-api", version.ref = "spw-workshop-api" }
+org-json = { group = "org.json", name = "json", version.ref = "org-json" }
+
+[plugins]
+jetbrains-kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+spw-workshop = { id = "com.xuncorp.spw.workshop", version.ref = "spw-workshop-api" }
