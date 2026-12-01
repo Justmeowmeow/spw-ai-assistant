@@ -4,9 +4,6 @@
 
 ## 功能特性
 
-- **开箱即用的模型厂商选择**：内置 **DeepSeek、OpenAI、Gemini（Google）、SiliconFlow（硅基流动）、通义千问（阿里云百炼）、智谱 AI（BigModel）、Moonshot（Kimi）、OpenRouter、本地 Ollama（免 Key）** 以及 **自定义兼容端点**，选择厂商即自动匹配 Base URL，无需手填接口地址。
-- **自动获取模型列表 & 一键测试连接**：在 SPW 插件设置页与助手窗口「API 设置」弹窗中，均支持拉取当前厂商可用模型（带关键词搜索筛选）并一键测试连通性与响应耗时。
-- **多组 API 预设切换**：支持按厂商模板创建与管理多套配置，可在助手窗口顶部下拉框一键切换不同模型服务。
 - **SSE 流式对话输出**：支持打字机式实时流式渲染，对话过程中可随时点击「停止」立即中止网络请求。
 - **本地曲库感知与品味问答**：自动构建曲库统计画像（总曲数、收藏数、Top 歌手、Top 曲风、年代分布、常见专辑与收藏样本），并支持读取当前播放歌曲与歌词片段。
 - **大曲库智能检索（Tool Calling）**：向 AI 暴露 `get_library_summary`、`get_current_playing`、`search_tracks`（支持多词相关性排序）、`sample_tracks`、`propose_playlist` 五个本地工具，杜绝编造曲库里不存在的歌名；不支持 Tool Calling 的模型自动降级为兼容模式。
