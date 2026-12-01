@@ -1,8 +1,10 @@
 package com.spw.ai.assistant
 
+import androidx.compose.ui.graphics.Color
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class MarkdownRendererTest {
 
@@ -66,5 +68,62 @@ class MarkdownRendererTest {
         val malformedBlocks = parseMarkdownBlocks(malformed)
         assertEquals(1, malformedBlocks.size)
         assertIs<MarkdownBlock.TextBlock>(malformedBlocks.first())
+    }
+
+    @Test
+    fun `parseMarkdownBlocks splits fenced code blocks and keeps pipes inside code`() {
+        val raw = """
+            前文说明：
+
+            ```json
+            {"a": "1 | 2"}
+            ```
+
+            后文说明。
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(raw)
+        assertEquals(3, blocks.size)
+        assertEquals("前文说明：", assertIs<MarkdownBlock.TextBlock>(blocks[0]).text)
+        val code = assertIs<MarkdownBlock.CodeBlock>(blocks[1])
+        assertEquals("json", code.language)
+        assertEquals("{\"a\": \"1 | 2\"}", code.code)
+        assertEquals("后文说明。", assertIs<MarkdownBlock.TextBlock>(blocks[2]).text)
+    }
+
+    @Test
+    fun `renderMarkdownAnnotated styles inline code without SpanStyle background overlap`() {
+        val palette = SpwPalette(
+            isDark = true,
+            canvasBg = Color(0xFF232323),
+            cardBg = Color(0x08FFFFFF),
+            popupBg = Color(0xFF222224),
+            subtleBg = Color(0x0CFFFFFF),
+            hoverBg = Color(0x18FFFFFF),
+            inputBg = Color(0x10FFFFFF),
+            sidebarSelectedBg = Color(0x14FFFFFF),
+            border = Color(0x1AEBEEF1),
+            borderSubtle = Color(0x10EBEEF1),
+            textPrimary = Color(0xFFEBEEF1),
+            textSecondary = Color(0xBFE1E6EB),
+            textMuted = Color(0x78E1E6EB),
+            accent = Color(0xFF0088FF),
+            accentSoft = Color(0x244CC2FF),
+            accentBorder = Color(0x554CC2FF),
+            accentText = Color(0xFF4CC2FF),
+            userBubbleBg = Color(0x260088FF),
+            userBubbleBorder = Color(0x4D4CC2FF),
+            assistantBubbleBg = Color(0x0EFFFFFF),
+            success = Color(0xFF22C55E),
+            warn = Color(0xFFF59E0B),
+            error = Color(0xFFEF4444),
+            errorSoft = Color(0x33EF4444),
+            scrim = Color(0x88000000)
+        )
+
+        val annotated = renderMarkdownAnnotated("Carpenters 的 `Hurting Each Other`、Taylor 的 `evermore`", palette)
+        assertEquals("Carpenters 的 Hurting Each Other、Taylor 的 evermore", annotated.text)
+        assertTrue(annotated.spanStyles.isNotEmpty())
+        assertTrue(annotated.spanStyles.all { it.item.background == Color.Unspecified })
     }
 }

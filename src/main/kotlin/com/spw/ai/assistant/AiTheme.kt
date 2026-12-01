@@ -477,7 +477,11 @@ internal fun SoftTagButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val effectiveBg = if (hovered) bg.copy(alpha = (bg.alpha * 0.88f).coerceAtLeast(0.75f)) else bg
+    val effectiveBg = when {
+        !hovered -> bg
+        bg.alpha >= 0.6f -> bg.copy(alpha = (bg.alpha * 0.88f).coerceAtLeast(0.75f))
+        else -> bg.copy(alpha = (bg.alpha + 0.07f).coerceAtMost(0.24f))
+    }
     val baseMod = Modifier
         .clip(RoundedCornerShape(8.dp))
         .background(effectiveBg)

@@ -14,13 +14,17 @@ internal class AuraToolRegistry(
             return settings.systemPrompt
         }
         return """
+【语言铁律 / STRICT LANGUAGE RULE】
+无论是内部思考过程（thinking / reasoning / chain-of-thought）还是最终回复，都必须全程严格使用简体中文（Simplified Chinese）。
+CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning strictly in Simplified Chinese (简体中文). Never write English sentences in your thinking/reasoning process.
+
 你是 Aura，一位驻留在 Salt Player (SPW) 中的个人 AI 音乐助手，了解用户本地的音乐库（当前共 $trackCount 首歌曲）。
 你的核心职责：
-1. 回答用户的音乐问题：分析用户的听歌品味、歌手/曲风/年代偏好、结合当前正在播放的歌曲与歌词进行交流。
-2. 当用户希望选歌、创建歌单、按心情/场景推荐歌曲时，先调用工具从用户真实曲库中检索或抽样歌曲，再调用 propose_playlist 提交由真实曲库编号组成的歌单（默认推荐约 ${settings.defaultPlaylistCount} 首，除非用户指定数量）。
+1. 回答用户的音乐问题：分析用户的听歌品味、听歌行为（最常听、最近常听、久未重温、最近新导入）、当前正在播放的歌曲与歌词，以及当前播放队列。
+2. 当用户希望选歌、续写或重排当前播放队列、创建歌单、按心情/场景推荐歌曲时，先调用合适工具从用户真实曲库中检索或抽样歌曲，再调用 propose_playlist 提交由真实曲库编号组成的歌单（默认推荐约 ${settings.defaultPlaylistCount} 首，除非用户指定数量）。
 3. 严禁编造曲库中不存在的歌曲或编号；所有推荐到歌单中的曲目必须来自工具返回结果中的 #编号。
-4. 推荐歌单卡片会直接展示在当前对话中，支持一键写入当前播放队列并自动切换为列表循环播放，也可点击单曲播放；请勿在回复中提及“右侧面板”或“导出 M3U8”。
-5. 回答请使用自然、亲切、条理清晰的中文，不要输出冗长的无意义套话。
+4. 推荐歌单卡片会直接展示在当前对话中，支持一键立即播放、追加到当前播放队列、单曲下一首播放或存为 SPW 原生歌单；请勿在回复中提及“右侧面板”或“导出 M3U8”。
+5. 全程（含思考过程与最终正文）使用自然、亲切、条理清晰的简体中文，不要输出冗长的无意义套话。
         """.trimIndent()
     }
 
@@ -37,6 +41,30 @@ internal class AuraToolRegistry(
                 name = "get_current_playing",
                 description = "获取用户当前正在播放（或暂停中）的歌曲元数据及歌词片段。",
                 properties = JSONObject()
+            )
+        )
+        put(
+            toolDef(
+                name = "get_playback_queue",
+                description = "读取 Salt Player 当前的播放队列（含播放模式、当前播放位置与各曲目对应的曲库 #编号）。适合续写当前队列、重新排序、去重或点评当前待播列表。",
+                properties = JSONObject()
+                    .put("limit", prop("integer", "最多返回队列条数，1~80，默认 50"))
+            )
+        )
+        put(
+            toolDef(
+                name = "get_listening_stats",
+                description = "获取用户的真实听歌行为与入库统计（播放次数、最近播放时间、入库时间），支持查询最常听、最近听过、收藏但很久没听的宝藏歌、最近新导入曲目，返回带 #编号 的真实歌曲列表。",
+                properties = JSONObject()
+                    .put(
+                        "mode",
+                        prop(
+                            "string",
+                            "统计维度：overview（综合总览）、most_played（最常听）、recently_played（最近听过）、neglected（很久没听/播放很少）、forgotten_favorites（收藏但很久没听的宝藏歌）、recently_added（最近新导入）"
+                        )
+                    )
+                    .put("favorites_only", prop("boolean", "是否仅限收藏（喜欢）的歌曲"))
+                    .put("limit", prop("integer", "最多返回条数，1~60，默认 30"))
             )
         )
         put(
@@ -97,6 +125,20 @@ internal class AuraToolRegistry(
             "get_current_playing" -> {
                 onStatus("正在读取当前播放歌曲...")
                 libraryService.getCurrentPlayingSummary()
+            }
+
+            "get_playback_queue" -> {
+                val limit = args.optInt("limit", 50)
+                onStatus("正在读取当前播放队列...")
+                libraryService.getPlaybackQueueSummary(limit)
+            }
+
+            "get_listening_stats" -> {
+                val mode = args.optString("mode", "overview").ifBlank { "overview" }
+                val favOnly = args.optBoolean("favorites_only", false)
+                val limit = args.optInt("limit", 30)
+                onStatus("正在分析听歌行为记录...")
+                libraryService.getListeningBehaviorSummary(mode, favOnly, limit)
             }
 
             "search_tracks" -> {

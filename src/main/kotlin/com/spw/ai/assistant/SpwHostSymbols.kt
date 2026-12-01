@@ -57,9 +57,40 @@ internal object SpwHostSymbols {
     const val BASIC_SCREEN_DEFAULTS_INSTANCE = "\u037F"
     const val BASIC_SCREEN_DEFAULTS_METHOD = "\u037F"
 
-    // 播放队列桥接
+    // 播放队列桥接（读写队列、替换起播、追加队列、下一首播放）
     const val PISCES_MEDIA_ITEM_CLASS = "com.xuncorp.pisces.PiscesMediaItem"
+    const val PISCES_ITEM_ID_METHOD = "\u037F"
+    const val PISCES_ITEM_TITLE_METHOD = "\u0528"
+    const val PISCES_ITEM_ARTIST_METHOD = "\u0529"
+    const val PISCES_ITEM_ALBUM_METHOD = "\u052A"
+    const val PISCES_ITEM_ALBUM_ARTIST_METHOD = "\u052B"
+    const val PISCES_ITEM_PATH_METHOD = "\u052C"
     const val PLAYBACK_CONTROLLER_CLASS = "com.xuncorp.voxzen.service.PlaybackController"
     const val PLAYBACK_MODE_CLASS = "com.xuncorp.spc.core.queue.PlaybackQueue\$Mode"
+    const val PLAYBACK_QUEUE_INSERT_MODE_CLASS = "com.xuncorp.spc.core.queue.PlaybackQueue\$\u037F"
+    const val PLAYBACK_QUEUE_STATE_MODE_METHOD = "\u037F"
+    const val PLAYBACK_QUEUE_STATE_NORMAL_LIST_METHOD = "\u0528"
+    const val PLAYBACK_QUEUE_STATE_NORMAL_INDEX_METHOD = "\u0529"
+    const val PLAYBACK_QUEUE_STATE_SHUFFLE_LIST_METHOD = "\u052A"
+    const val PLAYBACK_QUEUE_STATE_SHUFFLE_INDEX_METHOD = "\u052B"
+    const val PLAYBACK_QUEUE_ITEM_WRAPPER_GETTER = "\u0528"
     const val STATE_FLOW_CLASS = "kotlinx.coroutines.flow.StateFlow"
+
+    // 宿主 Room 数据库、原生歌单与听歌行为桥接
+    const val APP_DATABASE_HOLDER_CLASS = "com.xuncorp.voxzen.data.\u058F"
+    const val APP_DATABASE_HOLDER_INSTANCE = "\u037F"
+    const val APP_DATABASE_GETTER = "\u037F"
+    const val APP_DATABASE_TRACK_DAO_METHOD = "\u0529"
+    const val TRACK_DAO_ALL_METHOD = "\u037F" // (Continuation) -> List<Track>
+    const val TRACK_ENTITY_CLASS = "com.xuncorp.voxzen.data.entity.Track"
+    const val PLAYLIST_REPO_CLASS = "androidx.compose.ui.\u0B9A"
+    const val PLAYLIST_REPO_COMPANION_FIELD = "\u037F"
+    const val PLAYLIST_REPO_INSTANCE_METHOD = "\u037F"
+    const val PLAYLIST_REPO_CREATE_BLOCK_CLASS = "androidx.compose.ui.\u0B9A\$\u052C"
+    const val ROOM_DATABASE_CLASS = "androidx.room.RoomDatabase"
+    const val ROOM_DATABASE_KT_CLASS = "androidx.room.RoomDatabaseKt"
+    const val POOLED_CONNECTION_CLASS = "androidx.room.PooledConnection"
+    const val SQLITE_STATEMENT_CLASS = "androidx.sqlite.SQLiteStatement"
+    const val COROUTINES_BUILDERS_KT_CLASS = "kotlinx.coroutines.BuildersKt"
+    const val EMPTY_COROUTINE_CONTEXT_CLASS = "kotlin.coroutines.EmptyCoroutineContext"
 }

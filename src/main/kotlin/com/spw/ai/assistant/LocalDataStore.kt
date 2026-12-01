@@ -16,7 +16,8 @@ data class ApiPreset(
     val baseUrl: String,
     val apiKey: String,
     val model: String,
-    val systemPrompt: String = ""
+    val systemPrompt: String = "",
+    val reasoningEffort: String = ReasoningEffort.DEFAULT.id
 ) {
     override fun toString(): String = "$name ($model)"
 }
@@ -39,13 +40,32 @@ data class ChatDisplayMessage(
     val sender: String,
     val content: String,
     val role: String, // "user" | "assistant" | "system" | "error"
-    val playlistCard: PersistedPlaylistCard? = null
+    val playlistCard: PersistedPlaylistCard? = null,
+    val reasoning: String = "",
+    val timestampMs: Long = 0L,
+    val reasoningDurationMs: Long = 0L
 )
 
 data class PersistedChatState(
     val llmHistory: List<JSONObject>,
     val displayMessages: List<ChatDisplayMessage>
 )
+
+data class ChatSession(
+    val id: String,
+    val title: String,
+    val updatedAtMs: Long,
+    val llmHistory: List<JSONObject>,
+    val displayMessages: List<ChatDisplayMessage>
+)
+
+data class ChatSessionsState(
+    val activeSessionId: String,
+    val sessions: List<ChatSession>
+) {
+    fun activeSession(): ChatSession? =
+        sessions.firstOrNull { it.id == activeSessionId } ?: sessions.firstOrNull()
+}
 
 class LocalDataStore(
     private val baseDir: Path = defaultDataDir()
@@ -76,7 +96,8 @@ class LocalDataStore(
                         val model = item.optString("model", provider.defaultModel)
                             .ifBlank { provider.defaultModel }
                         val systemPrompt = item.optString("systemPrompt", "")
-                        add(ApiPreset(id, name, provider.id, baseUrl, apiKey, model, systemPrompt))
+                        val reasoningEffort = ReasoningEffort.fromId(item.optString("reasoningEffort", "")).id
+                        add(ApiPreset(id, name, provider.id, baseUrl, apiKey, model, systemPrompt, reasoningEffort))
                     }
                 }
             }
@@ -114,6 +135,7 @@ class LocalDataStore(
                     .put("apiKey", p.apiKey)
                     .put("model", p.model)
                     .put("systemPrompt", p.systemPrompt)
+                    .put("reasoningEffort", ReasoningEffort.fromId(p.reasoningEffort).id)
             )
         }
         val root = JSONObject()
@@ -178,83 +200,181 @@ class LocalDataStore(
         return updated
     }
 
-    // -------------------- Chat History --------------------
+    // -------------------- Chat History & Multi-Session --------------------
+
+    fun loadChatSessions(): ChatSessionsState {
+        val obj = readJsonObject(chatHistoryFile)
+            ?: return ChatSessionsState(activeSessionId = "", sessions = emptyList())
+
+        val sessionsArr = obj.optJSONArray("sessions")
+        if (sessionsArr != null) {
+            val loaded = buildList {
+                for (i in 0 until sessionsArr.length()) {
+                    val s = sessionsArr.optJSONObject(i) ?: continue
+                    val llm = parseLlmHistory(s.optJSONArray("llmHistory"))
+                    val disp = parseDisplayMessages(s.optJSONArray("displayMessages"))
+                    if (llm.isEmpty() && disp.isEmpty()) continue
+                    val id = s.optString("id", "").ifBlank { newId() }
+                    val title = s.optString("title", "").ifBlank { deriveSessionTitle(disp) }
+                    val updatedAt = s.optLong("updatedAtMs", System.currentTimeMillis())
+                    val hydratedDisp = disp.map { m ->
+                        if (m.timestampMs > 0L) m else m.copy(timestampMs = updatedAt)
+                    }
+                    add(ChatSession(id, title, updatedAt, llm, hydratedDisp))
+                }
+            }.sortedByDescending { it.updatedAtMs }.take(MAX_SESSIONS)
+
+            if (loaded.isEmpty()) {
+                return ChatSessionsState(activeSessionId = "", sessions = emptyList())
+            }
+            val requestedActive = obj.optString("activeSessionId", "")
+            val activeId = if (loaded.any { it.id == requestedActive }) requestedActive else loaded.first().id
+            return ChatSessionsState(activeSessionId = activeId, sessions = loaded)
+        }
+
+        // 向后兼容 v1 单会话 chat_history.json，自动平滑升级为首个历史会话
+        val legacyLlm = parseLlmHistory(obj.optJSONArray("llmHistory"))
+        val legacyDisp = parseDisplayMessages(obj.optJSONArray("displayMessages"))
+        if (legacyLlm.isEmpty() && legacyDisp.isEmpty()) {
+            return ChatSessionsState(activeSessionId = "", sessions = emptyList())
+        }
+        val migratedId = newId()
+        val migrated = ChatSession(
+            id = migratedId,
+            title = deriveSessionTitle(legacyDisp),
+            updatedAtMs = System.currentTimeMillis(),
+            llmHistory = legacyLlm,
+            displayMessages = legacyDisp
+        )
+        return ChatSessionsState(activeSessionId = migratedId, sessions = listOf(migrated))
+    }
+
+    fun saveChatSessions(state: ChatSessionsState) {
+        val trimmedSessions = state.sessions
+            .filter { it.llmHistory.isNotEmpty() || it.displayMessages.isNotEmpty() }
+            .sortedByDescending { it.updatedAtMs }
+            .take(MAX_SESSIONS)
+        if (trimmedSessions.isEmpty()) {
+            clearChatState()
+            return
+        }
+        val activeId = if (trimmedSessions.any { it.id == state.activeSessionId }) {
+            state.activeSessionId
+        } else {
+            trimmedSessions.first().id
+        }
+
+        val sessionsArr = JSONArray()
+        for (session in trimmedSessions) {
+            sessionsArr.put(
+                JSONObject()
+                    .put("id", session.id)
+                    .put("title", session.title.ifBlank { deriveSessionTitle(session.displayMessages) })
+                    .put("updatedAtMs", session.updatedAtMs)
+                    .put("llmHistory", serializeLlmHistory(session.llmHistory.takeLast(MAX_LLM_HISTORY)))
+                    .put("displayMessages", serializeDisplayMessages(session.displayMessages.takeLast(MAX_DISPLAY_HISTORY)))
+            )
+        }
+
+        val root = JSONObject()
+            .put("schemaVersion", CHAT_SCHEMA_VERSION)
+            .put("activeSessionId", activeId)
+            .put("sessions", sessionsArr)
+        writeJsonAtomic(chatHistoryFile, root.toString(2))
+    }
 
     fun loadChatState(): PersistedChatState {
-        val obj = readJsonObject(chatHistoryFile)
+        val active = loadChatSessions().activeSession()
             ?: return PersistedChatState(emptyList(), emptyList())
-
-        val llmArr = obj.optJSONArray("llmHistory")
-        val llmList = buildList {
-            if (llmArr != null) {
-                for (i in 0 until llmArr.length()) {
-                    val m = llmArr.optJSONObject(i) ?: continue
-                    val role = m.optString("role", "")
-                    val content = m.optString("content", "")
-                    if (role.isNotBlank() && content.isNotBlank()) {
-                        add(JSONObject().put("role", role).put("content", content))
-                    }
-                }
-            }
-        }
-
-        val dispArr = obj.optJSONArray("displayMessages")
-        val dispList = buildList {
-            if (dispArr != null) {
-                for (i in 0 until dispArr.length()) {
-                    val m = dispArr.optJSONObject(i) ?: continue
-                    val sender = m.optString("sender", "")
-                    val content = m.optString("content", "")
-                    val role = m.optString("role", "system")
-                    val cardObj = m.optJSONObject("playlistCard")
-                    val playlistCard = cardObj?.let { parsePlaylistCard(it) }
-                    if (sender.isNotBlank() && content.isNotBlank()) {
-                        add(ChatDisplayMessage(sender, content, role, playlistCard))
-                    }
-                }
-            }
-        }
-
-        return PersistedChatState(llmList, dispList)
+        return PersistedChatState(active.llmHistory, active.displayMessages)
     }
 
     fun saveChatState(
         llmHistory: List<JSONObject>,
         displayMessages: List<ChatDisplayMessage>
     ) {
-        val trimmedLlm = llmHistory.takeLast(MAX_LLM_HISTORY)
-        val trimmedDisplay = displayMessages.takeLast(MAX_DISPLAY_HISTORY)
+        val current = loadChatSessions()
+        val targetId = current.activeSessionId.ifBlank { newId() }
+        val existing = current.sessions.firstOrNull { it.id == targetId }
+        val updatedSession = ChatSession(
+            id = targetId,
+            title = existing?.title?.takeIf { it.isNotBlank() && it != DEFAULT_SESSION_TITLE }
+                ?: deriveSessionTitle(displayMessages),
+            updatedAtMs = System.currentTimeMillis(),
+            llmHistory = llmHistory.takeLast(MAX_LLM_HISTORY),
+            displayMessages = displayMessages.takeLast(MAX_DISPLAY_HISTORY)
+        )
+        val merged = buildList {
+            add(updatedSession)
+            current.sessions.filterNot { it.id == targetId }.forEach(::add)
+        }
+        saveChatSessions(ChatSessionsState(activeSessionId = targetId, sessions = merged))
+    }
 
-        val llmArr = JSONArray()
-        for (m in trimmedLlm) {
-            llmArr.put(
+    fun clearChatState() {
+        runCatching { Files.deleteIfExists(chatHistoryFile) }
+    }
+
+    private fun parseLlmHistory(llmArr: JSONArray?): List<JSONObject> = buildList {
+        if (llmArr == null) return@buildList
+        for (i in 0 until llmArr.length()) {
+            val m = llmArr.optJSONObject(i) ?: continue
+            val role = m.optString("role", "")
+            val content = m.optString("content", "")
+            if (role.isNotBlank() && content.isNotBlank()) {
+                add(JSONObject().put("role", role).put("content", content))
+            }
+        }
+    }
+
+    private fun parseDisplayMessages(dispArr: JSONArray?): List<ChatDisplayMessage> = buildList {
+        if (dispArr == null) return@buildList
+        for (i in 0 until dispArr.length()) {
+            val m = dispArr.optJSONObject(i) ?: continue
+            val sender = m.optString("sender", "")
+            val content = m.optString("content", "")
+            val role = m.optString("role", "system")
+            val reasoning = m.optString("reasoning", "")
+            val timestampMs = m.optLong("timestampMs", 0L)
+            val reasoningDurationMs = m.optLong("reasoningDurationMs", 0L)
+            val cardObj = m.optJSONObject("playlistCard")
+            val playlistCard = cardObj?.let { parsePlaylistCard(it) }
+            if (sender.isNotBlank() && (content.isNotBlank() || reasoning.isNotBlank())) {
+                add(ChatDisplayMessage(sender, content, role, playlistCard, reasoning, timestampMs, reasoningDurationMs))
+            }
+        }
+    }
+
+    private fun serializeLlmHistory(llmHistory: List<JSONObject>): JSONArray = JSONArray().apply {
+        for (m in llmHistory) {
+            put(
                 JSONObject()
                     .put("role", m.optString("role", "user"))
                     .put("content", m.optString("content", ""))
             )
         }
+    }
 
-        val dispArr = JSONArray()
-        for (m in trimmedDisplay) {
+    private fun serializeDisplayMessages(displayMessages: List<ChatDisplayMessage>): JSONArray = JSONArray().apply {
+        for (m in displayMessages) {
             val item = JSONObject()
                 .put("sender", m.sender)
                 .put("content", m.content)
                 .put("role", m.role)
+            if (m.reasoning.isNotBlank()) {
+                item.put("reasoning", m.reasoning)
+            }
+            if (m.timestampMs > 0L) {
+                item.put("timestampMs", m.timestampMs)
+            }
+            if (m.reasoningDurationMs > 0L) {
+                item.put("reasoningDurationMs", m.reasoningDurationMs)
+            }
             m.playlistCard?.let { card ->
                 item.put("playlistCard", serializePlaylistCard(card))
             }
-            dispArr.put(item)
+            put(item)
         }
-
-        val root = JSONObject()
-            .put("schemaVersion", SCHEMA_VERSION)
-            .put("llmHistory", llmArr)
-            .put("displayMessages", dispArr)
-        writeJsonAtomic(chatHistoryFile, root.toString(2))
-    }
-
-    fun clearChatState() {
-        runCatching { Files.deleteIfExists(chatHistoryFile) }
     }
 
     // -------------------- IO Helpers --------------------
@@ -307,10 +427,25 @@ class LocalDataStore(
 
     companion object {
         const val SCHEMA_VERSION = 1
+        const val CHAT_SCHEMA_VERSION = 2
+        const val DEFAULT_SESSION_TITLE = "新对话"
+        private const val MAX_SESSIONS = 30
         private const val MAX_LLM_HISTORY = 20
         private const val MAX_DISPLAY_HISTORY = 80
 
         fun newId(): String = UUID.randomUUID().toString()
+
+        fun deriveSessionTitle(displayMessages: List<ChatDisplayMessage>): String {
+            val firstUser = displayMessages
+                .firstOrNull { it.role == "user" && it.content.isNotBlank() }
+                ?.content
+                ?.replace('\n', ' ')
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                .orEmpty()
+            if (firstUser.isEmpty()) return DEFAULT_SESSION_TITLE
+            return if (firstUser.length <= 22) firstUser else firstUser.take(21) + "…"
+        }
 
         fun defaultDataDir(): Path {
             val home = System.getProperty("user.home")?.takeIf { it.isNotBlank() } ?: "."

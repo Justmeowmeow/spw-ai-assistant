@@ -12,14 +12,22 @@ import java.util.concurrent.atomic.AtomicReference
 internal data class StreamCompletionResult(
     val content: String,
     val toolCalls: JSONArray?,
-    val streamedText: Boolean
+    val streamedText: Boolean,
+    val reasoning: String = ""
+)
+
+internal data class LoopReply(
+    val text: String,
+    val streamed: Boolean,
+    val reasoning: String = ""
 )
 
 /**
- * 解析标准 OpenAI Chat Completions SSE 增量流（兼容 DeepSeek `reasoning_content` 与分片 `tool_calls`）。
+ * 解析标准 OpenAI Chat Completions SSE 增量流（兼容 DeepSeek/Qwen/Kimi `reasoning_content`、`reasoning` 与分片 `tool_calls`）。
  */
 internal class SseAccumulator {
     private val contentBuilder = StringBuilder()
+    private val reasoningBuilder = StringBuilder()
     private val toolCallsByIndex = TreeMap<Int, ToolCallBuilder>()
     var streamedText: Boolean = false
         private set
@@ -36,7 +44,8 @@ internal class SseAccumulator {
     fun acceptDataLine(
         data: String,
         onDelta: (String) -> Unit,
-        onReasoning: () -> Unit = {}
+        onReasoning: () -> Unit = {},
+        onReasoningDelta: (String) -> Unit = {}
     ): Boolean {
         val trimmed = data.trim()
         if (trimmed.isEmpty()) return false
@@ -49,10 +58,18 @@ internal class SseAccumulator {
         val choice = choices.optJSONObject(0) ?: return false
         val delta = choice.optJSONObject("delta") ?: choice.optJSONObject("message") ?: return false
 
-        val reasoning = delta.optString("reasoning_content", "")
-        if (reasoning.isNotEmpty() && !sawReasoning && contentBuilder.isEmpty()) {
-            sawReasoning = true
-            onReasoning()
+        val reasoning = when {
+            !delta.isNull("reasoning_content") -> delta.optString("reasoning_content", "")
+            !delta.isNull("reasoning") -> delta.optString("reasoning", "")
+            else -> ""
+        }
+        if (reasoning.isNotEmpty()) {
+            reasoningBuilder.append(reasoning)
+            if (!sawReasoning && contentBuilder.isEmpty()) {
+                sawReasoning = true
+                onReasoning()
+            }
+            onReasoningDelta(reasoning)
         }
 
         val contentPiece = if (delta.isNull("content")) "" else delta.optString("content", "")
@@ -107,14 +124,15 @@ internal class SseAccumulator {
         return StreamCompletionResult(
             content = contentBuilder.toString().trim(),
             toolCalls = toolCalls,
-            streamedText = streamedText
+            streamedText = streamedText,
+            reasoning = reasoningBuilder.toString().trim()
         )
     }
 }
 
 /**
- * 纯 JDK `HttpURLConnection` 传输层，被 Chat Completions 与 Responses API 共用，
- * 统一管理连接超时、Bearer 鉴权、JSON 读写、错误信息抽取与活跃流式连接中断。
+ * 纯 JDK `HttpURLConnection` 传输层，被 Chat Completions、Responses API 与 Anthropic Messages API 共用，
+ * 统一管理连接超时、鉴权头、JSON 读写、错误信息抽取与活跃流式连接中断。
  */
 internal class LlmHttpTransport {
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
@@ -137,7 +155,9 @@ internal class LlmHttpTransport {
         apiKey: String,
         accept: String,
         connectTimeoutMs: Int = 20_000,
-        readTimeoutMs: Int = 120_000
+        readTimeoutMs: Int = 120_000,
+        useBearerAuth: Boolean = true,
+        extraHeaders: Map<String, String> = emptyMap()
     ): HttpURLConnection {
         val conn = URI.create(url).toURL().openConnection() as HttpURLConnection
         conn.requestMethod = method
@@ -149,8 +169,11 @@ internal class LlmHttpTransport {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
-        if (apiKey.isNotBlank()) {
+        if (useBearerAuth && apiKey.isNotBlank()) {
             conn.setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        for ((k, v) in extraHeaders) {
+            conn.setRequestProperty(k, v)
         }
         return conn
     }

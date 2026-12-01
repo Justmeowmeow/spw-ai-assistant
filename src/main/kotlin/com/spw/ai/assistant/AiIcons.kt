@@ -173,19 +173,25 @@ internal fun WhiteMusicNoteGlyph(
     }
 }
 
+/**
+ * 重绘圆润播放图标（Apple Music / Fluent 风格圆角等边三角，光学居中）。
+ */
 @Composable
 internal fun PlayTriangleIcon(
     color: Color,
-    size: Dp = 11.dp,
+    size: Dp = 12.dp,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
         val path = newComposePath().apply {
-            moveTo(w * 0.20f, h * 0.14f)
-            lineTo(w * 0.88f, h * 0.50f)
-            lineTo(w * 0.20f, h * 0.86f)
+            moveTo(w * 0.24f, h * 0.255f)
+            quadraticTo(w * 0.24f, h * 0.125f, w * 0.355f, h * 0.192f)
+            lineTo(w * 0.775f, h * 0.435f)
+            quadraticTo(w * 0.89f, h * 0.50f, w * 0.775f, h * 0.565f)
+            lineTo(w * 0.355f, h * 0.808f)
+            quadraticTo(w * 0.24f, h * 0.875f, w * 0.24f, h * 0.745f)
             close()
         }
         drawPath(path = path, color = color)
@@ -371,5 +377,427 @@ internal fun ChevronIcon(
             drawLine(color, Offset(inset, inset), Offset(w / 2f, h - inset), strokeWidth = stroke, cap = StrokeCap.Round)
             drawLine(color, Offset(w / 2f, h - inset), Offset(w - inset, inset), strokeWidth = stroke, cap = StrokeCap.Round)
         }
+    }
+}
+
+/** 思考强度图标（极简灯泡 + 底座微线，Fluent 线框风格） */
+@Composable
+internal fun ReasoningBulbIcon(
+    color: Color,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.105f).coerceAtLeast(1.3f)
+
+        val bulb = newComposePath().apply {
+            moveTo(w * 0.36f, h * 0.68f)
+            cubicTo(w * 0.36f, h * 0.59f, w * 0.22f, h * 0.54f, w * 0.22f, h * 0.38f)
+            cubicTo(w * 0.22f, h * 0.21f, w * 0.34f, h * 0.11f, w * 0.50f, h * 0.11f)
+            cubicTo(w * 0.66f, h * 0.11f, w * 0.78f, h * 0.21f, w * 0.78f, h * 0.38f)
+            cubicTo(w * 0.78f, h * 0.54f, w * 0.64f, h * 0.59f, w * 0.64f, h * 0.68f)
+            close()
+        }
+        drawPath(
+            path = bulb,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawLine(color, Offset(w * 0.39f, h * 0.79f), Offset(w * 0.61f, h * 0.79f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.43f, h * 0.89f), Offset(w * 0.57f, h * 0.89f), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+/** 双重叠圆角方框复制图标（Fluent / ChatGPT 风格） */
+@Composable
+internal fun CopySquareIcon(
+    color: Color,
+    size: Dp = 14.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.10f).coerceAtLeast(1.3f)
+        val r = w * 0.13f
+
+        // 前景完整圆角方块（左下）
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.14f, h * 0.32f),
+            size = Size(w * 0.52f, h * 0.54f),
+            cornerRadius = CornerRadius(r, r),
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        // 背景露出的右上 L 形圆角轮廓
+        val backPath = newComposePath().apply {
+            moveTo(w * 0.34f, h * 0.32f)
+            lineTo(w * 0.34f, h * 0.24f)
+            quadraticTo(w * 0.34f, h * 0.14f, w * 0.44f, h * 0.14f)
+            lineTo(w * 0.76f, h * 0.14f)
+            quadraticTo(w * 0.86f, h * 0.14f, w * 0.86f, h * 0.24f)
+            lineTo(w * 0.86f, h * 0.58f)
+            quadraticTo(w * 0.86f, h * 0.68f, w * 0.76f, h * 0.68f)
+            lineTo(w * 0.66f, h * 0.68f)
+        }
+        drawPath(
+            path = backPath,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+/** 顺时针圆形刷新/重新生成图标（Lucide rotate-cw 几何：圆弧顺时针收口于右上箭头尖端） */
+@Composable
+internal fun RefreshArcIcon(
+    color: Color,
+    size: Dp = 14.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.10f).coerceAtLeast(1.3f)
+        val cx = w * 0.50f
+        val cy = h * 0.50f
+        val r = w * 0.34f
+
+        // 从 4 点钟（30°）顺时针画 295° 至 1:50（325° / -35°），右侧自然留出开口
+        val endDeg = -35.0
+        drawArc(
+            color = color,
+            startAngle = 30f,
+            sweepAngle = 295f,
+            useCenter = false,
+            topLeft = Offset(cx - r, cy - r),
+            size = Size(r * 2f, r * 2f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        // 箭头尖端精确落在圆弧终点，两翼向正上与正左张开，形成标准顺时针箭头
+        val endRad = Math.toRadians(endDeg)
+        val tipX = cx + r * kotlin.math.cos(endRad).toFloat()
+        val tipY = cy + r * kotlin.math.sin(endRad).toFloat()
+        val arm = w * 0.21f
+
+        val arrow = newComposePath().apply {
+            moveTo(tipX, tipY - arm)
+            lineTo(tipX, tipY)
+            lineTo(tipX - arm, tipY)
+        }
+        drawPath(
+            path = arrow,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+/** 极简垃圾桶删除图标（Fluent / Lucide 线框风格） */
+@Composable
+internal fun TrashCanIcon(
+    color: Color,
+    size: Dp = 14.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.10f).coerceAtLeast(1.3f)
+
+        // 桶盖提手与横杆
+        drawLine(color, Offset(w * 0.16f, h * 0.26f), Offset(w * 0.84f, h * 0.26f), strokeWidth = stroke, cap = StrokeCap.Round)
+        val handle = newComposePath().apply {
+            moveTo(w * 0.38f, h * 0.26f)
+            lineTo(w * 0.38f, h * 0.17f)
+            quadraticTo(w * 0.38f, h * 0.12f, w * 0.44f, h * 0.12f)
+            lineTo(w * 0.56f, h * 0.12f)
+            quadraticTo(w * 0.62f, h * 0.12f, w * 0.62f, h * 0.17f)
+            lineTo(w * 0.62f, h * 0.26f)
+        }
+        drawPath(handle, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+
+        // 桶身
+        val body = newComposePath().apply {
+            moveTo(w * 0.24f, h * 0.26f)
+            lineTo(w * 0.29f, h * 0.80f)
+            quadraticTo(w * 0.30f, h * 0.88f, w * 0.38f, h * 0.88f)
+            lineTo(w * 0.62f, h * 0.88f)
+            quadraticTo(w * 0.70f, h * 0.88f, w * 0.71f, h * 0.80f)
+            lineTo(w * 0.76f, h * 0.26f)
+        }
+        drawPath(body, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+
+        // 桶身内部两道竖纹
+        drawLine(color, Offset(w * 0.43f, h * 0.42f), Offset(w * 0.44f, h * 0.72f), strokeWidth = stroke * 0.9f, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.57f, h * 0.42f), Offset(w * 0.56f, h * 0.72f), strokeWidth = stroke * 0.9f, cap = StrokeCap.Round)
+    }
+}
+
+/** 编辑铅笔图标（用于编辑重发与重命名会话） */
+@Composable
+internal fun EditPencilIcon(
+    color: Color,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.105f).coerceAtLeast(1.3f)
+
+        val body = newComposePath().apply {
+            moveTo(w * 0.18f, h * 0.82f)
+            lineTo(w * 0.24f, h * 0.60f)
+            lineTo(w * 0.68f, h * 0.16f)
+            quadraticTo(w * 0.75f, h * 0.10f, w * 0.82f, h * 0.17f)
+            lineTo(w * 0.83f, h * 0.18f)
+            quadraticTo(w * 0.90f, h * 0.25f, w * 0.84f, h * 0.32f)
+            lineTo(w * 0.40f, h * 0.76f)
+            close()
+        }
+        drawPath(
+            path = body,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.59f, h * 0.25f),
+            end = Offset(w * 0.75f, h * 0.41f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+/** 搜索放大镜图标 */
+@Composable
+internal fun SearchGlassIcon(
+    color: Color,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.11f).coerceAtLeast(1.35f)
+        val r = w * 0.27f
+        val cx = w * 0.44f
+        val cy = h * 0.44f
+        drawCircle(
+            color = color,
+            radius = r,
+            center = Offset(cx, cy),
+            style = Stroke(width = stroke)
+        )
+        drawLine(
+            color = color,
+            start = Offset(cx + r * 0.72f, cy + r * 0.72f),
+            end = Offset(w * 0.84f, h * 0.84f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+/** 圆润关闭/删除叉号图标 */
+@Composable
+internal fun CloseCrossIcon(
+    color: Color,
+    size: Dp = 11.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.13f).coerceAtLeast(1.4f)
+        drawLine(color, Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.78f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.78f, h * 0.22f), Offset(w * 0.22f, h * 0.78f), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+/** 快捷指令 `/` 徽章图标 */
+@Composable
+internal fun SlashCommandIcon(
+    color: Color,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.105f).coerceAtLeast(1.3f)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.11f, h * 0.11f),
+            size = Size(w * 0.78f, h * 0.78f),
+            cornerRadius = CornerRadius(w * 0.22f, h * 0.22f),
+            style = Stroke(width = stroke)
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.59f, h * 0.28f),
+            end = Offset(w * 0.41f, h * 0.72f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+/** 黑胶唱片图标（/当前 指令） */
+@Composable
+internal fun VinylDiscIcon(
+    color: Color,
+    size: Dp = 15.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val stroke = (w * 0.095f).coerceAtLeast(1.3f)
+
+        drawCircle(color = color, radius = w * 0.40f, center = Offset(cx, cy), style = Stroke(width = stroke))
+        drawCircle(color = color, radius = w * 0.13f, center = Offset(cx, cy), style = Stroke(width = stroke))
+        drawCircle(color = color, radius = w * 0.045f, center = Offset(cx, cy))
+    }
+}
+
+/** 播放队列图标（/队列 指令） */
+@Composable
+internal fun QueueListIcon(
+    color: Color,
+    size: Dp = 15.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.105f).coerceAtLeast(1.35f)
+
+        drawLine(color, Offset(w * 0.14f, h * 0.24f), Offset(w * 0.86f, h * 0.24f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.14f, h * 0.76f), Offset(w * 0.52f, h * 0.76f), strokeWidth = stroke, cap = StrokeCap.Round)
+
+        val miniPlay = newComposePath().apply {
+            moveTo(w * 0.64f, h * 0.65f)
+            quadraticTo(w * 0.64f, h * 0.61f, w * 0.68f, h * 0.635f)
+            lineTo(w * 0.85f, h * 0.735f)
+            quadraticTo(w * 0.89f, h * 0.76f, w * 0.85f, h * 0.785f)
+            lineTo(w * 0.68f, h * 0.885f)
+            quadraticTo(w * 0.64f, h * 0.91f, w * 0.64f, h * 0.87f)
+            close()
+        }
+        drawPath(path = miniPlay, color = color)
+    }
+}
+
+/** 宝石图标（/宝藏 指令） */
+@Composable
+internal fun GemDiamondIcon(
+    color: Color,
+    size: Dp = 15.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.095f).coerceAtLeast(1.3f)
+
+        val outline = newComposePath().apply {
+            moveTo(w * 0.28f, h * 0.18f)
+            lineTo(w * 0.72f, h * 0.18f)
+            lineTo(w * 0.88f, h * 0.40f)
+            lineTo(w * 0.50f, h * 0.85f)
+            lineTo(w * 0.12f, h * 0.40f)
+            close()
+        }
+        drawPath(
+            path = outline,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawLine(color, Offset(w * 0.14f, h * 0.40f), Offset(w * 0.86f, h * 0.40f), strokeWidth = stroke * 0.85f)
+        drawLine(color, Offset(w * 0.36f, h * 0.19f), Offset(w * 0.50f, h * 0.83f), strokeWidth = stroke * 0.8f)
+        drawLine(color, Offset(w * 0.64f, h * 0.19f), Offset(w * 0.50f, h * 0.83f), strokeWidth = stroke * 0.8f)
+    }
+}
+
+/** 均衡器音律柱图标（/品味 指令） */
+@Composable
+internal fun EqualizerBarsIcon(
+    color: Color,
+    size: Dp = 15.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.135f).coerceAtLeast(1.6f)
+
+        drawLine(color, Offset(w * 0.24f, h * 0.82f), Offset(w * 0.24f, h * 0.44f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.50f, h * 0.82f), Offset(w * 0.50f, h * 0.18f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.76f, h * 0.82f), Offset(w * 0.76f, h * 0.34f), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+/** 场景歌单音符图标（/歌单 指令） */
+@Composable
+internal fun PlaylistNoteIcon(
+    color: Color,
+    size: Dp = 15.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.10f).coerceAtLeast(1.3f)
+
+        drawLine(color, Offset(w * 0.14f, h * 0.26f), Offset(w * 0.54f, h * 0.26f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.14f, h * 0.52f), Offset(w * 0.48f, h * 0.52f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.14f, h * 0.78f), Offset(w * 0.42f, h * 0.78f), strokeWidth = stroke, cap = StrokeCap.Round)
+
+        drawOval(
+            color = color,
+            topLeft = Offset(w * 0.54f, h * 0.64f),
+            size = Size(w * 0.26f, h * 0.20f)
+        )
+        val stem = newComposePath().apply {
+            moveTo(w * 0.77f, h * 0.72f)
+            lineTo(w * 0.77f, h * 0.24f)
+            cubicTo(w * 0.86f, h * 0.25f, w * 0.92f, h * 0.33f, w * 0.88f, h * 0.44f)
+        }
+        drawPath(
+            path = stem,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+/** 新建对话加号圆圈图标（/新对话 指令） */
+@Composable
+internal fun PlusCircleIcon(
+    color: Color,
+    size: Dp = 15.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.10f).coerceAtLeast(1.3f)
+        drawCircle(
+            color = color,
+            radius = w * 0.39f,
+            center = Offset(w * 0.5f, h * 0.5f),
+            style = Stroke(width = stroke)
+        )
+        drawLine(color, Offset(w * 0.5f, h * 0.32f), Offset(w * 0.5f, h * 0.68f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.32f, h * 0.5f), Offset(w * 0.68f, h * 0.5f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }

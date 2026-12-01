@@ -44,9 +44,13 @@ import androidx.compose.ui.unit.sp
 internal fun PlaylistActionBanner(
     card: PersistedPlaylistCard,
     palette: SpwPalette,
-    onPlayAt: (Int) -> Unit
+    onPlayAt: (Int) -> Unit,
+    onAppendQueue: () -> Unit = {},
+    onSaveNativePlaylist: () -> Unit = {},
+    onPlayTrackNext: (SavedPlaylistTrack) -> Unit = {},
+    onRemoveTrack: (Int) -> Unit = {}
 ) {
-    var expanded by remember(card.title, card.tracks.size) { mutableStateOf(false) }
+    var expanded by remember(card.title) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -117,7 +121,7 @@ internal fun PlaylistActionBanner(
                     }
                     Spacer(Modifier.height(3.dp))
                     BasicText(
-                        text = card.description.ifBlank { "点击「立即播放」载入 SPW 播放队列，或展开点播单曲" },
+                        text = card.description.ifBlank { "支持立即播放、追加队列、存为 SPW 歌单或展开微调曲目" },
                         style = TextStyle(
                             fontFamily = palette.fontFamily,
                             color = palette.textSecondary,
@@ -185,6 +189,26 @@ internal fun PlaylistActionBanner(
             }
         }
 
+        // 次级快捷操作条：追加队列 / 存为 SPW 原生歌单
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PlaylistSubActionChip(
+                text = "+ 追加到队列",
+                palette = palette,
+                onClick = onAppendQueue
+            )
+            PlaylistSubActionChip(
+                text = "存为 SPW 歌单",
+                palette = palette,
+                onClick = onSaveNativePlaylist
+            )
+        }
+
         AnimatedVisibility(
             visible = expanded && card.tracks.isNotEmpty(),
             enter = fadeIn(tween(160)) + expandVertically(tween(180)),
@@ -201,8 +225,13 @@ internal fun PlaylistActionBanner(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 card.tracks.forEachIndexed { idx, track ->
-                    val rowInteraction = remember { MutableInteractionSource() }
+                    val rowInteraction = remember(track.id, track.path, idx) { MutableInteractionSource() }
                     val rowHovered by rowInteraction.collectIsHoveredAsState()
+                    val nextInteraction = remember(track.id, track.path, idx) { MutableInteractionSource() }
+                    val nextHovered by nextInteraction.collectIsHoveredAsState()
+                    val removeInteraction = remember(track.id, track.path, idx) { MutableInteractionSource() }
+                    val removeHovered by removeInteraction.collectIsHoveredAsState()
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -253,14 +282,87 @@ internal fun PlaylistActionBanner(
                                 )
                             }
                         }
+
                         Spacer(Modifier.width(8.dp))
-                        PlayTriangleIcon(
-                            color = if (rowHovered) palette.accent else palette.textMuted,
-                            size = 10.dp
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (rowHovered || nextHovered || removeHovered) {
+                                BasicText(
+                                    text = "下一首",
+                                    style = TextStyle(
+                                        fontFamily = palette.fontFamily,
+                                        color = if (nextHovered) palette.accentText else palette.textSecondary,
+                                        fontSize = 11.sp
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (nextHovered) palette.subtleBg else Color.Transparent)
+                                        .hoverable(interactionSource = nextInteraction)
+                                        .clickable { onPlayTrackNext(track) }
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (removeHovered) palette.errorSoft else Color.Transparent)
+                                        .hoverable(interactionSource = removeInteraction)
+                                        .clickable { onRemoveTrack(idx) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CloseCrossIcon(
+                                        color = if (removeHovered) palette.error else palette.textMuted,
+                                        size = 9.dp
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (rowHovered) palette.accentSoft else Color.Transparent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                PlayTriangleIcon(
+                                    color = if (rowHovered) palette.accent else palette.textMuted,
+                                    size = 11.dp
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlaylistSubActionChip(
+    text: String,
+    palette: SpwPalette,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (hovered) palette.hoverBg else palette.cardBg)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(7.dp))
+            .hoverable(interactionSource = interaction)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    ) {
+        BasicText(
+            text = text,
+            style = TextStyle(
+                fontFamily = palette.fontFamily,
+                color = if (hovered) palette.textPrimary else palette.textSecondary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+        )
     }
 }

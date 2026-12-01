@@ -1,6 +1,6 @@
 # AGENTS.md — Aura（SPW AI 音乐助手）项目架构与开发规范
 
-> 本文件是给 AI 编码助手和开发者看的**项目架构、宿主互操作与开发规范**（基于 `v1.2.3`）。
+> 本文件是给 AI 编码助手和开发者看的**项目架构、宿主互操作与开发规范**（基于 `v1.3.0`）。
 > 修改代码前请先读完；新增功能或适配新版 SPW 时请严格遵守以下分层、ABI、符号集中管理、配置单一数据源与线程规范。
 > 如果代码和本文档存在不一致，以代码为准，并**同步更新本文档**。
 
@@ -53,7 +53,7 @@
 ### 常用命令（PowerShell，在项目根目录执行）
 
 ```powershell
-.\gradlew.bat test                     # 运行全部单元测试（7 组测试套件）
+.\gradlew.bat test                     # 运行全部单元测试（8 组测试套件）
 .\gradlew.bat plugin                   # 构建 .spmod → build/libs/plugin-com.spw.ai.assistant-<version>.spmod
 .\scripts\verify-abi.ps1               # 静态规范检查（符号集中/禁 jdk.httpserver）+ Compose ABI 字节码校验
 .\scripts\package-clean-source.ps1     # 生成干净 GitHub 源码包并扫描敏感信息（0 泄露才允许输出）
@@ -61,7 +61,7 @@
 
 ---
 
-## 3. 目录结构（24 个主源码文件 + 7 个测试文件 + 3 个校验/打包脚本）
+## 3. 目录结构（28 个主源码文件 + 8 个测试文件 + 3 个校验/打包脚本）
 
 ```text
 spw-ai-assistant/
@@ -80,35 +80,40 @@ spw-ai-assistant/
     │   │   ├── AiAssistantPlugin.kt         # 入口层：生命周期、宿主偏好监听、设置页静态回调、302 检查更新
     │   │   ├── AuraLog.kt                   # 基础设施层：统一 [Aura] 前缀日志与 warnOnce 防刷屏诊断
     │   │   ├── SpwHostSymbols.kt            # 宿主符号层：集中维护全部 SPW 1.19.3.0 混淆与反射符号
-    │   │   ├── EmbeddedUiHooks.kt           # 宿主 Hook 层：AppNavigation/Sidebar/Topbar/Navigator/单选互斥
-    │   │   ├── SpwPlaybackQueueBridge.kt    # 宿主桥接层：替换 SPW 播放队列、列表循环切换与起播
-    │   │   ├── EmbeddedUiState.kt           # 状态层：EmbeddedUiController、HostPreferences 缓存、异步顺序 IO、requestSeq、45ms 节流
-    │   │   ├── AiTheme.kt                   # UI 基础层：SpwPalette、实时读取宿主 SaltTheme.colors/字体/顶栏高度、通用控件
+    │   │   ├── EmbeddedUiHooks.kt           # 宿主 Hook 层：AppNavigation/Sidebar/Topbar/Navigator/单选互斥/延迟隐藏主内容
+    │   │   ├── SpwPlaybackQueueBridge.kt    # 宿主桥接层：读取当前队列、替换队列起播、追加队列、下一首播放、列表循环切换
+    │   │   ├── SpwHostDataBridge.kt         # 宿主桥接层：只读 Room 查询听歌行为（Track/Listen）与创建 SPW 原生歌单
+    │   │   ├── EmbeddedUiState.kt           # 状态层：EmbeddedUiController、多会话、流式思考与正文 45ms 节流、异步顺序 IO
+    │   │   ├── AiTheme.kt                   # UI 基础层：SpwPalette、实时读取宿主 SaltTheme.colors 7 项动态色板/字体/顶栏高度
     │   │   ├── AiIcons.kt                   # UI 图标层：Aura/齿轮/播放/发送等 Canvas 矢量 + 官方 OpenAI SVG + newComposePath
     │   │   ├── EmbeddedHostNavigation.kt    # UI 导航层：Navigator 联动、侧栏单选同步、左侧栏与顶栏入口组件
     │   │   ├── EmbeddedAiScreen.kt          # UI 主屏层：Aura 主页面壳层、事件防穿透、CompatLazyColumn
-    │   │   ├── EmbeddedChatInput.kt         # UI 输入层：Antigravity 风格两行输入框与向上弹出模型切换菜单
-    │   │   ├── EmbeddedChatComponents.kt    # UI 对话层：2×2 欢迎快捷卡片、思考指示行、用户/AI 气泡与复制
-    │   │   ├── EmbeddedPlaylistCard.kt      # UI 歌单层：持久化推荐歌单卡片与可展开曲目点播列表
+    │   │   ├── EmbeddedSessionMenu.kt       # UI 会话层：历史会话搜索过滤、行内重命名、切换、新建与删除面板
+    │   │   ├── EmbeddedChatInput.kt         # UI 输入层：Antigravity 风格两行输入框、模型切换、思考强度胶囊与键盘导航
+    │   │   ├── EmbeddedSlashCommands.kt     # UI 指令层：`/` 快捷指令注册、中/英/拼音过滤与手绘图标指令面板
+    │   │   ├── EmbeddedChatComponents.kt    # UI 对话层：2×2 欢迎快捷卡片、思考指示行、折叠思考过程、编辑重发/复制/重新生成
+    │   │   ├── EmbeddedPlaylistCard.kt      # UI 歌单层：持久化推荐歌单卡片（立即播放/追加队列/存为 SPW 歌单/下一首/剔除微调）
     │   │   ├── EmbeddedSettingsModal.kt     # UI 设置层：模型与预设管理弹窗主框架与表单状态
     │   │   ├── EmbeddedSettingsDialogs.kt   # UI 设置子组件：实时拉取模型下拉栏、ChatGPT 授权卡片、未保存确认弹窗
     │   │   ├── MarkdownRenderer.kt          # UI 渲染层：零依赖 Markdown 块解析、行内样式与自适应列宽表格
-    │   │   ├── OpenAiClient.kt              # 业务服务层：Chat Completions 协议、兼容降级与会话历史编排
-    │   │   ├── LlmHttpSupport.kt            # 业务服务层：共用 HttpURLConnection 传输层与 Chat Completions SSE 组装器
-    │   │   ├── OpenAiResponsesSupport.kt    # 业务服务层：Responses API SSE 组装器、扁平工具转换与无状态工具循环
-    │   │   ├── AuraToolRegistry.kt          # 业务服务层：内置 System Prompt、5 个曲库工具 Schema/分发、`[TRACKS:]` 兜底
+    │   │   ├── OpenAiClient.kt              # 业务服务层：多协议路由（Chat Completions / Responses / Anthropic）与会话上下文编排
+    │   │   ├── LlmHttpSupport.kt            # 业务服务层：共用 HttpURLConnection 传输层与 Chat Completions SSE/思考增量组装器
+    │   │   ├── OpenAiResponsesSupport.kt    # 业务服务层：Responses API SSE/思考增量组装器、扁平工具转换与无状态工具循环
+    │   │   ├── AnthropicClientSupport.kt    # 业务服务层：Anthropic Messages API SSE/thinking/tool_use 循环与模型拉取
+    │   │   ├── AuraToolRegistry.kt          # 业务服务层：内置 System Prompt、7 个曲库/队列/听歌行为工具 Schema/分发、`[TRACKS:]` 兜底
     │   │   ├── ChatGptAuthService.kt        # 业务服务层：OpenAI SIWC OAuth 2.0 + PKCE + ServerSocket 回调 + 令牌轮换
-    │   │   ├── LibraryService.kt            # 业务服务层：曲库读取、缓存、画像统计、多关键词检索与抽样
-    │   │   ├── PluginConfig.kt              # 数据层：ApiProvider、HostPreferences、AiSettings、宿主偏好读写与一次性旧配置种子
-    │   │   └── LocalDataStore.kt            # 数据层：~/.spw-ai-assistant/ 原子 JSON IO（带 schemaVersion）、预设与对话持久化
+    │   │   ├── LibraryService.kt            # 业务服务层：曲库读取、缓存、画像统计、播放队列与听歌行为摘要、多关键词检索与抽样
+    │   │   ├── PluginConfig.kt              # 数据层：ApiProvider（含 ANTHROPIC）、HostPreferences、AiSettings、宿主偏好读写
+    │   │   └── LocalDataStore.kt            # 数据层：~/.spw-ai-assistant/ 原子 JSON IO（presets v1 / chat_history v2 多会话与 v1 迁移）
     │   └── resources/
     │       └── preference_config.json       # SPW 插件设置页声明式配置（__PLUGIN_VERSION__ 由 Gradle 自动注入）
     └── test/kotlin/com/spw/ai/assistant/
-        ├── AuraToolRegistryTest.kt          # 5 个工具 Schema/分发/歌单校验/[TRACKS:] 兜底单测
+        ├── AnthropicClientSupportTest.kt    # Claude 原生协议/工具转换/SSE 思考与工具增量/推理捕获单测
+        ├── AuraToolRegistryTest.kt          # 7 个工具 Schema/分发/队列与听歌行为/歌单校验/[TRACKS:] 兜底单测
         ├── ChatGptAuthServiceTest.kt        # OAuth/PKCE/Scope/Responses SSE/更新版本比较单测
-        ├── EmbeddedUiControllerTest.kt      # 预设异步落盘/偏好同步/发送守卫/AuraLog.warnOnce 单测
+        ├── EmbeddedUiControllerTest.kt      # 预设异步落盘/多会话/歌单卡片微调/上下文回滚/偏好同步/发送守卫单测
         ├── LibraryServiceTest.kt            # 曲库缓存/画像/检索/抽样单测
-        ├── LocalDataStoreTest.kt            # 预设/对话历史原子持久化与 schemaVersion 向后兼容单测
+        ├── LocalDataStoreTest.kt            # 预设/多会话持久化、v1→v2 迁移与 reasoning 字段单测
         ├── MarkdownRendererTest.kt          # Markdown 块解析与表格边界单测
         └── OpenAiClientTest.kt              # 端点解析/模型列表/SSE/降级提案单测
 ```
@@ -204,7 +209,7 @@ flowchart TD
   - `Navigator`（`navigate` / `replace` / `back` / `forward`）Hook 使用 `priority = 200`（高于 `SPW-Listen-Stats` 的 `100`），自发同路由协商时通过 `isSelfNavigationDispatching = true` 避免误关闭自身；
   - SPW 禁止对 `@Composable` 使用 `hookMethod`，侧栏单选互斥通过 Hook 非 Composable 的 `SidebarItemStyle (098C)` 四个方法 + `nudgeHostNavBackStack()` 触发重绘实现。
 - **事件防穿透**：`EmbeddedAiScreen` 最外层使用 `.pointerInput(Unit)` 在 `PointerEventPass.Final` 消费未处理事件，防止点击/拖动穿透到底层曲库列表。
-- **播放队列载入**：`SpwPlaybackQueueBridge.playTracks()` 在 `setPlaybackQueue(list, safeIndex)` 后必须紧跟 `playMusicAt(safeIndex, true)`（兜底 `play()`），确保切换歌单后立即起播而非停在暂停态；读取 `StateFlow.value` 时必须通过公开接口 `kotlinx.coroutines.flow.StateFlow.getValue()` 反射调用。
+- **播放队列载入**：`SpwPlaybackQueueBridge.playTracks()` 必须严格遵循 SPW 原生三步起播序列：`setPlaybackQueue(list, safeIndex)` → `prepare()` → `play()`，确保切换歌单后立即起播而非停在暂停态；读取 `StateFlow.value` 时必须通过公开接口 `kotlinx.coroutines.flow.StateFlow.getValue()` 反射调用。
 
 ---
 

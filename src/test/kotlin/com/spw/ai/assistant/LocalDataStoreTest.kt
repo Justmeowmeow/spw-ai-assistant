@@ -102,7 +102,7 @@ class LocalDataStoreTest {
             val presetsJson = LocalDataStore.readJsonObject(dir.resolve("presets.json"))!!
             val chatJson = LocalDataStore.readJsonObject(dir.resolve("chat_history.json"))!!
             assertEquals(LocalDataStore.SCHEMA_VERSION, presetsJson.optInt("schemaVersion"))
-            assertEquals(LocalDataStore.SCHEMA_VERSION, chatJson.optInt("schemaVersion"))
+            assertEquals(LocalDataStore.CHAT_SCHEMA_VERSION, chatJson.optInt("schemaVersion"))
 
             // 模拟旧版无 schemaVersion 的 presets.json，确认可无缝加载
             val legacyJson = JSONObject()
@@ -123,6 +123,55 @@ class LocalDataStoreTest {
             val loadedLegacy = store.loadPresets { error("should load existing file without seed") }
             assertEquals("legacy-1", loadedLegacy.activePresetId)
             assertEquals("Legacy DeepSeek", loadedLegacy.activePreset().name)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `multi-session persistence migrates legacy v1 chat history and preserves reasoning`() {
+        val dir = Files.createTempDirectory("spw-store-multisession")
+        try {
+            val store = LocalDataStore(dir)
+            // 1. 写入旧版 v1 单会话 chat_history.json
+            val legacyV1 = JSONObject()
+                .put("schemaVersion", 1)
+                .put(
+                    "llmHistory",
+                    org.json.JSONArray()
+                        .put(JSONObject().put("role", "user").put("content", "深夜放松歌单"))
+                        .put(JSONObject().put("role", "assistant").put("content", "已为你挑好"))
+                )
+                .put(
+                    "displayMessages",
+                    org.json.JSONArray()
+                        .put(JSONObject().put("sender", "你").put("content", "深夜放松歌单").put("role", "user"))
+                        .put(JSONObject().put("sender", "Aura").put("content", "已为你挑好").put("role", "assistant"))
+                )
+            Files.writeString(dir.resolve("chat_history.json"), legacyV1.toString(2))
+
+            val migrated = store.loadChatSessions()
+            assertEquals(1, migrated.sessions.size)
+            assertEquals("深夜放松歌单", migrated.sessions[0].title)
+            assertEquals(2, migrated.sessions[0].displayMessages.size)
+
+            // 2. 保存 v2 多会话 + 思考过程 reasoning 字段
+            val session2 = ChatSession(
+                id = "sess-2",
+                title = "重温宝藏歌",
+                updatedAtMs = System.currentTimeMillis() + 1000L,
+                llmHistory = listOf(JSONObject().put("role", "user").put("content", "找很久没听的歌")),
+                displayMessages = listOf(
+                    ChatDisplayMessage("你", "找很久没听的歌", "user"),
+                    ChatDisplayMessage("Aura", "找到了 10 首", "assistant", playlistCard = null, reasoning = "先筛选收藏且播放次数为 0 的曲目")
+                )
+            )
+            store.saveChatSessions(ChatSessionsState(activeSessionId = "sess-2", sessions = listOf(session2, migrated.sessions[0])))
+
+            val reloaded = store.loadChatSessions()
+            assertEquals(2, reloaded.sessions.size)
+            assertEquals("sess-2", reloaded.activeSessionId)
+            assertEquals("先筛选收藏且播放次数为 0 的曲目", reloaded.activeSession()!!.displayMessages[1].reasoning)
         } finally {
             dir.toFile().deleteRecursively()
         }

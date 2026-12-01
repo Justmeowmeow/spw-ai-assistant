@@ -15,18 +15,20 @@ internal data class ResponsesFunctionCall(
 internal data class ResponsesStreamResult(
     val content: String,
     val functionCalls: List<ResponsesFunctionCall>,
-    val streamedText: Boolean
+    val streamedText: Boolean,
+    val reasoning: String = ""
 )
 
 /**
  * 解析 OpenAI Responses API（POST /v1/responses, stream=true）的 SSE 事件流：
  * - `response.output_text.delta`：正文增量
- * - `response.reasoning_summary_text.delta` / `response.reasoning.delta`：深度思考提示
+ * - `response.reasoning_summary_text.delta` / `response.reasoning.delta`：深度思考增量
  * - `response.output_item.added` / `response.function_call_arguments.delta` / `done` / `response.output_item.done`：工具调用组装
  * - `response.failed` / `error`：错误抛出
  */
 internal class ResponsesSseAccumulator {
     private val contentBuilder = StringBuilder()
+    private val reasoningBuilder = StringBuilder()
     private val callsByKey = LinkedHashMap<String, CallBuilder>()
     private val keyByOutputIndex = HashMap<Int, String>()
     var streamedText: Boolean = false
@@ -43,7 +45,8 @@ internal class ResponsesSseAccumulator {
     fun acceptDataLine(
         data: String,
         onDelta: (String) -> Unit,
-        onReasoning: () -> Unit = {}
+        onReasoning: () -> Unit = {},
+        onReasoningDelta: (String) -> Unit = {}
     ): Boolean {
         val trimmed = data.trim()
         if (trimmed.isEmpty()) return false
@@ -62,9 +65,14 @@ internal class ResponsesSseAccumulator {
 
             "response.reasoning_summary_text.delta",
             "response.reasoning.delta" -> {
+                val delta = event.optString("delta", "")
                 if (!sawReasoning && contentBuilder.isEmpty()) {
                     sawReasoning = true
                     onReasoning()
+                }
+                if (delta.isNotEmpty()) {
+                    reasoningBuilder.append(delta)
+                    onReasoningDelta(delta)
                 }
             }
 
@@ -160,7 +168,8 @@ internal class ResponsesSseAccumulator {
         return ResponsesStreamResult(
             content = contentBuilder.toString().trim(),
             functionCalls = calls,
-            streamedText = streamedText
+            streamedText = streamedText,
+            reasoning = reasoningBuilder.toString().trim()
         )
     }
 }
@@ -230,12 +239,14 @@ internal class OpenAiResponsesRunner(
         settings: AiSettings,
         onStatus: (String) -> Unit,
         onDelta: (String) -> Unit,
+        onReasoningDelta: (String) -> Unit = {},
         isCancelled: () -> Boolean,
         onProposal: (PlaylistProposal) -> Unit
-    ): Pair<String, Boolean> {
+    ): LoopReply {
         val tools = convertToolsToResponsesFormat(toolRegistry.buildChatCompletionToolsSchema())
         val maxRounds = 6
         var anyStreamed = false
+        val allReasoning = StringBuilder()
 
         for (round in 1..maxRounds) {
             transport.checkCancelled(isCancelled)
@@ -247,18 +258,33 @@ internal class OpenAiResponsesRunner(
                 .put("tools", tools)
                 .put("store", false)
                 .put("stream", true)
+            applyResponsesReasoningEffort(body, settings.effectiveReasoningEffort)
 
+            var roundReasoningStarted = false
             val result = postResponsesStream(
                 settings = settings,
                 body = body,
                 onDelta = onDelta,
                 onReasoning = { onStatus("正在深度思考...") },
+                onReasoningDelta = { piece ->
+                    if (!roundReasoningStarted && allReasoning.isNotEmpty()) {
+                        allReasoning.append("\n\n")
+                        onReasoningDelta("\n\n")
+                    }
+                    roundReasoningStarted = true
+                    allReasoning.append(piece)
+                    onReasoningDelta(piece)
+                },
                 isCancelled = isCancelled
             )
             if (result.streamedText) anyStreamed = true
 
             if (result.functionCalls.isEmpty()) {
-                return result.content.ifEmpty { "已完成处理。" } to anyStreamed
+                return LoopReply(
+                    text = result.content.ifEmpty { "已完成处理。" },
+                    streamed = anyStreamed,
+                    reasoning = allReasoning.toString().trim()
+                )
             }
 
             if (result.content.isNotEmpty()) {
@@ -297,15 +323,24 @@ internal class OpenAiResponsesRunner(
             .put("input", JSONArray(inputItems))
             .put("store", false)
             .put("stream", true)
+        applyResponsesReasoningEffort(summaryBody, settings.effectiveReasoningEffort)
         val summary = postResponsesStream(
             settings = settings,
             body = summaryBody,
             onDelta = onDelta,
             onReasoning = { onStatus("正在深度思考...") },
+            onReasoningDelta = { piece ->
+                allReasoning.append(piece)
+                onReasoningDelta(piece)
+            },
             isCancelled = isCancelled
         )
         if (summary.streamedText) anyStreamed = true
-        return summary.content.ifEmpty { "已完成曲库检索与歌单整理。" } to anyStreamed
+        return LoopReply(
+            text = summary.content.ifEmpty { "已完成曲库检索与歌单整理。" },
+            streamed = anyStreamed,
+            reasoning = allReasoning.toString().trim()
+        )
     }
 
     private fun postResponsesStream(
@@ -313,6 +348,7 @@ internal class OpenAiResponsesRunner(
         body: JSONObject,
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit,
+        onReasoningDelta: (String) -> Unit = {},
         isCancelled: () -> Boolean
     ): ResponsesStreamResult {
         val endpoint = resolveResponsesEndpoint(settings.effectiveBaseUrl())
@@ -339,6 +375,17 @@ internal class OpenAiResponsesRunner(
                 }
                 if (status !in 200..299) {
                     val errBody = transport.readResponseBody(conn, status)
+                    if (status in 400..422 && body.has("reasoning")) {
+                        val stripped = JSONObject(body.toString()).apply { remove("reasoning") }
+                        return postResponsesStream(
+                            settings = settings,
+                            body = stripped,
+                            onDelta = onDelta,
+                            onReasoning = onReasoning,
+                            onReasoningDelta = onReasoningDelta,
+                            isCancelled = isCancelled
+                        )
+                    }
                     val errMsg = transport.extractErrorMessage(errBody).ifBlank { "HTTP $status" }
                     throw IllegalStateException("ChatGPT Responses 请求失败（$status）：$errMsg")
                 }
@@ -351,7 +398,7 @@ internal class OpenAiResponsesRunner(
                         val trimmed = line.trim()
                         if (trimmed.startsWith("data:")) {
                             val data = trimmed.removePrefix("data:").trim()
-                            val done = accumulator.acceptDataLine(data, onDelta, onReasoning)
+                            val done = accumulator.acceptDataLine(data, onDelta, onReasoning, onReasoningDelta)
                             if (done) break
                         }
                     }
@@ -383,6 +430,16 @@ internal fun convertToolsToResponsesFormat(chatCompletionTools: JSONArray): JSON
         )
     }
     return result
+}
+
+internal fun applyResponsesReasoningEffort(body: JSONObject, effort: ReasoningEffort) {
+    when (effort) {
+        ReasoningEffort.DEFAULT -> Unit
+        ReasoningEffort.OFF -> body.put("reasoning", JSONObject().put("effort", "none"))
+        ReasoningEffort.LOW -> body.put("reasoning", JSONObject().put("effort", "low"))
+        ReasoningEffort.MEDIUM -> body.put("reasoning", JSONObject().put("effort", "medium"))
+        ReasoningEffort.HIGH -> body.put("reasoning", JSONObject().put("effort", "high"))
+    }
 }
 
 internal fun resolveResponsesEndpoint(baseUrl: String): String {

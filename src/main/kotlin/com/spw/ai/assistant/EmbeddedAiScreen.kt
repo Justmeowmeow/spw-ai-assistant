@@ -57,10 +57,70 @@ fun EmbeddedAiScreen(
     var inputText by remember { mutableStateOf("") }
     var inputFocused by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
+    var showEffortPicker by remember { mutableStateOf(false) }
+    var showSessionMenu by remember { mutableStateOf(false) }
+    var slashManualOpen by remember { mutableStateOf(false) }
+    var slashDismissedForInput by remember { mutableStateOf<String?>(null) }
+    var slashSelectedIndex by remember { mutableStateOf(0) }
+
+    val slashAutoOpen = AuraSlashCommands.isSlashTrigger(inputText) &&
+        slashDismissedForInput != inputText
+    val showSlashPalette = slashAutoOpen || slashManualOpen
+    val filteredSlashCommands = remember(inputText, slashManualOpen) {
+        AuraSlashCommands.filter(inputText, forceShowAll = slashManualOpen)
+    }
+
+    LaunchedEffect(inputText) {
+        slashSelectedIndex = 0
+        if (slashDismissedForInput != null && slashDismissedForInput != inputText) {
+            slashDismissedForInput = null
+        }
+        if (AuraSlashCommands.isSlashTrigger(inputText)) {
+            showModelPicker = false
+            showEffortPicker = false
+            showSessionMenu = false
+        }
+    }
 
     LaunchedEffect(controller.showSettingsOverlay, controller.isOpen) {
         if (controller.showSettingsOverlay || !controller.isOpen) {
             showModelPicker = false
+            showEffortPicker = false
+            showSessionMenu = false
+            slashManualOpen = false
+        }
+    }
+
+    fun dismissAllPopups() {
+        showModelPicker = false
+        showEffortPicker = false
+        showSessionMenu = false
+        slashManualOpen = false
+        if (AuraSlashCommands.isSlashTrigger(inputText)) {
+            slashDismissedForInput = inputText
+        }
+    }
+
+    fun executeSlashCommand(cmd: AuraSlashCommand) {
+        showModelPicker = false
+        showEffortPicker = false
+        showSessionMenu = false
+        slashManualOpen = false
+        slashDismissedForInput = null
+        when (cmd.kind) {
+            SlashCommandKind.SEND_PROMPT -> {
+                inputText = ""
+                controller.sendMessage(cmd.promptTemplate)
+            }
+
+            SlashCommandKind.FILL_TEMPLATE -> {
+                inputText = cmd.promptTemplate
+            }
+
+            SlashCommandKind.ACTION_NEW_SESSION -> {
+                inputText = ""
+                controller.startNewSession()
+            }
         }
     }
 
@@ -81,11 +141,15 @@ fun EmbeddedAiScreen(
             it == controller.messages.firstOrNull() &&
             (it.content.startsWith("你好！我已内嵌") || it.content.startsWith("你好！我是 Aura"))
     }
+    val hasUserMessage = visibleMessages.any { it.role == "user" }
+    val lastVisibleMsgId = visibleMessages.lastOrNull()?.id
     val showThinkingRow = controller.isBusy && controller.messages.lastOrNull()?.role == "user"
     val chatListState = rememberLazyListState()
     val lastContentLen = visibleMessages.lastOrNull()?.content?.length ?: 0
+    val lastReasoningLen = visibleMessages.lastOrNull()?.reasoning?.length ?: 0
+    val lastStreamLen = lastContentLen + lastReasoningLen
     val totalItemCount = visibleMessages.size + if (showThinkingRow) 1 else 0
-    LaunchedEffect(totalItemCount, lastContentLen, controller.isBusy) {
+    LaunchedEffect(totalItemCount, lastStreamLen, controller.isBusy) {
         if (hasConversation && totalItemCount > 0) {
             val targetIdx = totalItemCount - 1
             if (controller.isBusy) {
@@ -139,11 +203,18 @@ fun EmbeddedAiScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val sessionCount = controller.sessions.size
+                    GhostButton(if (sessionCount > 0) "历史 ($sessionCount)" else "历史", palette) {
+                        val next = !showSessionMenu
+                        dismissAllPopups()
+                        showSessionMenu = next
+                    }
+                    GhostButton("新对话", palette) {
+                        dismissAllPopups()
+                        controller.startNewSession()
+                    }
                     GhostButton("刷新曲库", palette) {
                         controller.preloadLibraryAsync(forceRefresh = true)
-                    }
-                    GhostButton("清空对话", palette) {
-                        controller.clearConversation()
                     }
                     val gearInteraction = remember { MutableInteractionSource() }
                     val gearHovered by gearInteraction.collectIsHoveredAsState()
@@ -155,6 +226,7 @@ fun EmbeddedAiScreen(
                             .border(1.dp, palette.border, RoundedCornerShape(8.dp))
                             .hoverable(interactionSource = gearInteraction)
                             .clickable {
+                                showSessionMenu = false
                                 if (!openHostPluginConfigPage(hostNavigator)) {
                                     controller.openSettingsOverlay()
                                 }
@@ -196,10 +268,22 @@ fun EmbeddedAiScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(visibleMessages, key = { it.id }) { msg ->
+                                val isLastMsg = msg.id == lastVisibleMsgId
                                 ChatBubble(
                                     msg = msg,
                                     palette = palette,
-                                    onPlayPlaylist = { card, idx -> controller.playPlaylistCard(card, idx) }
+                                    isStreaming = controller.isBusy && isLastMsg && msg.role == "assistant",
+                                    canRegenerate = !controller.isBusy && isLastMsg && hasUserMessage,
+                                    canEdit = !controller.isBusy && msg.role == "user",
+                                    canDelete = !controller.isBusy,
+                                    onRegenerate = { controller.regenerateLastReply() },
+                                    onEditAndResend = { newText -> controller.editAndResendMessage(msg.id, newText) },
+                                    onDelete = { controller.deleteMessage(msg.id) },
+                                    onPlayPlaylist = { card, idx -> controller.playPlaylistCard(card, idx) },
+                                    onAppendPlaylist = { card -> controller.appendPlaylistCardToQueue(card) },
+                                    onSaveNativePlaylist = { card -> controller.savePlaylistCardToSpw(card) },
+                                    onPlayTrackNext = { track -> controller.playTrackNext(track) },
+                                    onRemoveTrack = { msgId, idx -> controller.removeTrackFromPlaylistCard(msgId, idx) }
                                 )
                             }
 
@@ -211,15 +295,44 @@ fun EmbeddedAiScreen(
                         }
                     }
 
-                    if (showModelPicker) {
+                    if (showModelPicker || showEffortPicker || showSessionMenu || showSlashPalette) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                    onClick = { showModelPicker = false }
+                                    onClick = { dismissAllPopups() }
                                 )
+                        )
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSessionMenu,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(90)),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 8.dp, end = 12.dp)
+                    ) {
+                        SessionHistoryMenu(
+                            sessions = controller.sessions,
+                            activeSessionId = controller.activeSessionId,
+                            palette = palette,
+                            onSelect = { sessionId ->
+                                controller.switchSession(sessionId)
+                                showSessionMenu = false
+                            },
+                            onRename = { sessionId, newTitle ->
+                                controller.renameSession(sessionId, newTitle)
+                            },
+                            onDelete = { sessionId ->
+                                controller.deleteSession(sessionId)
+                            },
+                            onNewSession = {
+                                controller.startNewSession()
+                                showSessionMenu = false
+                            }
                         )
                     }
 
@@ -247,6 +360,41 @@ fun EmbeddedAiScreen(
                             }
                         )
                     }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showEffortPicker,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(90)),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 88.dp, bottom = 6.dp)
+                    ) {
+                        ReasoningEffortMenu(
+                            activeEffort = controller.activeReasoningEffort(),
+                            palette = palette,
+                            onSelect = { effort ->
+                                controller.setReasoningEffort(effort)
+                                showEffortPicker = false
+                            }
+                        )
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSlashPalette,
+                        enter = fadeIn(tween(110)),
+                        exit = fadeOut(tween(80)),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 16.dp, bottom = 6.dp)
+                    ) {
+                        SlashCommandPalette(
+                            commands = filteredSlashCommands,
+                            selectedIndex = slashSelectedIndex,
+                            palette = palette,
+                            onHoverIndex = { slashSelectedIndex = it },
+                            onExecute = { cmd -> executeSlashCommand(cmd) }
+                        )
+                    }
                 }
 
                 ChatInputArea(
@@ -255,9 +403,35 @@ fun EmbeddedAiScreen(
                     inputText = inputText,
                     inputFocused = inputFocused,
                     modelPickerExpanded = showModelPicker,
-                    onToggleModelPicker = { showModelPicker = !showModelPicker },
-                    onDismissModelPicker = { showModelPicker = false },
-                    onInputChange = { inputText = it },
+                    effortPickerExpanded = showEffortPicker,
+                    slashPaletteVisible = showSlashPalette,
+                    slashCommands = filteredSlashCommands,
+                    slashSelectedIndex = slashSelectedIndex,
+                    onToggleModelPicker = {
+                        val next = !showModelPicker
+                        dismissAllPopups()
+                        showModelPicker = next
+                    },
+                    onToggleEffortPicker = {
+                        val next = !showEffortPicker
+                        dismissAllPopups()
+                        showEffortPicker = next
+                    },
+                    onToggleSlashPalette = {
+                        val next = !showSlashPalette
+                        dismissAllPopups()
+                        slashManualOpen = next
+                        slashSelectedIndex = 0
+                    },
+                    onDismissAllPopups = { dismissAllPopups() },
+                    onSlashMoveSelection = { slashSelectedIndex = it },
+                    onExecuteSlashCommand = { cmd -> executeSlashCommand(cmd) },
+                    onInputChange = {
+                        inputText = it
+                        if (!AuraSlashCommands.isSlashTrigger(it)) {
+                            slashManualOpen = false
+                        }
+                    },
                     onFocusChange = { inputFocused = it }
                 )
             }

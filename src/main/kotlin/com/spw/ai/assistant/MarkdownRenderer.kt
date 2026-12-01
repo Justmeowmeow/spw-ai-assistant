@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 
 internal sealed interface MarkdownBlock {
     data class TextBlock(val text: String) : MarkdownBlock
+    data class CodeBlock(val code: String, val language: String = "") : MarkdownBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
 }
 
@@ -39,7 +40,7 @@ internal fun MarkdownContent(
     modifier: Modifier = Modifier
 ) {
     val blocks = remember(raw) { parseMarkdownBlocks(raw) }
-    val codeBg = if (palette.isDark) Color(0x1EFFFFFF) else Color(0x10000000)
+    val codeBlockBg = if (palette.isDark) Color(0x14FFFFFF) else Color(0x0A000000)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -62,12 +63,20 @@ internal fun MarkdownContent(
                     )
                 }
 
+                is MarkdownBlock.CodeBlock -> {
+                    MarkdownCodeBlockView(
+                        code = block.code,
+                        language = block.language,
+                        palette = palette,
+                        codeBg = codeBlockBg
+                    )
+                }
+
                 is MarkdownBlock.TableBlock -> {
                     MarkdownTableView(
                         headers = block.headers,
                         rows = block.rows,
-                        palette = palette,
-                        codeBg = codeBg
+                        palette = palette
                     )
                 }
             }
@@ -76,11 +85,49 @@ internal fun MarkdownContent(
 }
 
 @Composable
+private fun MarkdownCodeBlockView(
+    code: String,
+    language: String,
+    palette: SpwPalette,
+    codeBg: Color
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(codeBg)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (language.isNotBlank()) {
+            BasicText(
+                text = language,
+                style = TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    color = palette.textMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+        }
+        BasicText(
+            text = code,
+            style = TextStyle(
+                fontFamily = FontFamily.Monospace,
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                lineHeight = 20.sp
+            )
+        )
+    }
+}
+
+@Composable
 private fun MarkdownTableView(
     headers: List<String>,
     rows: List<List<String>>,
-    palette: SpwPalette,
-    codeBg: Color
+    palette: SpwPalette
 ) {
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
     // 第一列文字通常偏长（如曲风/歌名），在 3+ 列时适当分配更宽的权重，保证排版舒展
@@ -120,7 +167,7 @@ private fun MarkdownTableView(
             for (c in 0 until colCount) {
                 val cell = headers.getOrNull(c).orEmpty()
                 val styled = remember(cell, palette.isDark, palette.fontFamily) {
-                    buildAnnotatedString { appendInlineMarkdown(cell, palette, codeBg) }
+                    buildAnnotatedString { appendInlineMarkdown(cell, palette) }
                 }
                 BasicText(
                     text = styled,
@@ -154,7 +201,7 @@ private fun MarkdownTableView(
                 for (c in 0 until colCount) {
                     val cell = row.getOrNull(c).orEmpty()
                     val styled = remember(cell, palette.isDark, palette.fontFamily) {
-                        buildAnnotatedString { appendInlineMarkdown(cell, palette, codeBg) }
+                        buildAnnotatedString { appendInlineMarkdown(cell, palette) }
                     }
                     BasicText(
                         text = styled,
@@ -176,7 +223,6 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     val lines = raw.replace("\r\n", "\n").split("\n")
     val blocks = mutableListOf<MarkdownBlock>()
     val textBuf = mutableListOf<String>()
-    var inCodeBlock = false
     var i = 0
 
     fun flushText() {
@@ -193,12 +239,25 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
         val line = lines[i]
         val trimmed = line.trim()
         if (trimmed.startsWith("```")) {
-            inCodeBlock = !inCodeBlock
-            textBuf.add(line)
+            flushText()
+            val language = trimmed.removePrefix("```").trim()
             i++
+            val codeLines = mutableListOf<String>()
+            while (i < lines.size) {
+                if (lines[i].trim().startsWith("```")) {
+                    i++
+                    break
+                }
+                codeLines.add(lines[i])
+                i++
+            }
+            val codeText = codeLines.joinToString("\n").trimEnd('\n')
+            if (codeText.isNotEmpty() || language.isNotEmpty()) {
+                blocks.add(MarkdownBlock.CodeBlock(code = codeText, language = language))
+            }
             continue
         }
-        if (!inCodeBlock && i + 1 < lines.size && isTableRow(trimmed) && isTableSeparator(lines[i + 1].trim())) {
+        if (i + 1 < lines.size && isTableRow(trimmed) && isTableSeparator(lines[i + 1].trim())) {
             flushText()
             val headers = splitTableRow(trimmed)
             i += 2
@@ -240,7 +299,6 @@ private fun splitTableRow(trimmed: String): List<String> {
 internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): AnnotatedString =
     buildAnnotatedString {
         val lines = raw.replace("\r\n", "\n").split("\n")
-        val codeBg = if (palette.isDark) Color(0x1EFFFFFF) else Color(0x10000000)
         var inCodeBlock = false
 
         lines.forEachIndexed { lineIdx, rawLine ->
@@ -255,7 +313,6 @@ internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): Annotate
                 withStyle(
                     SpanStyle(
                         color = palette.accentText,
-                        background = codeBg,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp
                     )
@@ -275,19 +332,19 @@ internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): Annotate
 
                 trimmed.startsWith("### ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = palette.textPrimary)) {
-                        appendInlineMarkdown(trimmed.removePrefix("### ").trim(), palette, codeBg)
+                        appendInlineMarkdown(trimmed.removePrefix("### ").trim(), palette)
                     }
                 }
 
                 trimmed.startsWith("## ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp, color = palette.textPrimary)) {
-                        appendInlineMarkdown(trimmed.removePrefix("## ").trim(), palette, codeBg)
+                        appendInlineMarkdown(trimmed.removePrefix("## ").trim(), palette)
                     }
                 }
 
                 trimmed.startsWith("# ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 17.sp, color = palette.textPrimary)) {
-                        appendInlineMarkdown(trimmed.removePrefix("# ").trim(), palette, codeBg)
+                        appendInlineMarkdown(trimmed.removePrefix("# ").trim(), palette)
                     }
                 }
 
@@ -296,7 +353,7 @@ internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): Annotate
                         append("▎ ")
                     }
                     withStyle(SpanStyle(color = palette.textSecondary, fontStyle = FontStyle.Italic)) {
-                        appendInlineMarkdown(trimmed.removePrefix("> ").trim(), palette, codeBg)
+                        appendInlineMarkdown(trimmed.removePrefix("> ").trim(), palette)
                     }
                 }
 
@@ -306,11 +363,11 @@ internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): Annotate
                     withStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.Bold)) {
                         append("• ")
                     }
-                    appendInlineMarkdown(trimmed.substring(2), palette, codeBg)
+                    appendInlineMarkdown(trimmed.substring(2), palette)
                 }
 
                 else -> {
-                    appendInlineMarkdown(rawLine, palette, codeBg)
+                    appendInlineMarkdown(rawLine, palette)
                 }
             }
 
@@ -320,8 +377,7 @@ internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): Annotate
 
 private fun AnnotatedString.Builder.appendInlineMarkdown(
     line: String,
-    palette: SpwPalette,
-    codeBg: Color
+    palette: SpwPalette
 ) {
     var i = 0
     val n = line.length
@@ -329,15 +385,17 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         if (line[i] == '`') {
             val end = line.indexOf('`', i + 1)
             if (end > i + 1) {
+                // 不使用 SpanStyle.background：Compose Desktop / Skia 会将背景按整行 lineHeight 向上撑开，
+                // 导致直角底块与上一行文字重叠错位；改为主题强调色 + 等宽字重，清晰且基线完全对齐
                 withStyle(
                     SpanStyle(
                         color = palette.accentText,
-                        background = codeBg,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 ) {
-                    append(" ${line.substring(i + 1, end)} ")
+                    append(line.substring(i + 1, end))
                 }
                 i = end + 1
                 continue
@@ -348,7 +406,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             val end = line.indexOf(marker, i + 2)
             if (end > i + 2) {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.textPrimary)) {
-                    append(line.substring(i + 2, end).trim())
+                    appendInlineMarkdown(line.substring(i + 2, end).trim(), palette)
                 }
                 i = end + 2
                 continue

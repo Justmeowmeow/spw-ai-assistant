@@ -1,5 +1,6 @@
 package com.spw.ai.assistant
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,14 +30,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 
 @Composable
 internal fun EmbeddedSettingsModal(
@@ -94,6 +103,10 @@ internal fun EmbeddedSettingsModal(
         systemPrompt != baselineSystemPrompt
 
     fun saveCurrentAndDismiss(shouldDismiss: Boolean) {
+        val existingEffort = controller.presetsState.presets
+            .firstOrNull { it.id == editingId }
+            ?.reasoningEffort
+            ?: ReasoningEffort.DEFAULT.id
         val savedPreset = ApiPreset(
             id = editingId,
             name = name.trim().ifEmpty { provider.displayName },
@@ -101,7 +114,8 @@ internal fun EmbeddedSettingsModal(
             baseUrl = if (provider != ApiProvider.CUSTOM) provider.defaultBaseUrl else baseUrl.trim(),
             apiKey = apiKey.trim(),
             model = model.trim().ifEmpty { provider.defaultModel },
-            systemPrompt = systemPrompt.trim()
+            systemPrompt = systemPrompt.trim(),
+            reasoningEffort = existingEffort
         )
         controller.savePreset(preset = savedPreset)
         syncBaseline(
@@ -210,12 +224,11 @@ internal fun EmbeddedSettingsModal(
 
             Spacer(Modifier.height(12.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            val presetRowScroll = rememberScrollState()
+            HorizontalDragRow(
+                scrollState = presetRowScroll,
+                fadeEdgeColor = palette.popupBg,
+                horizontalSpacing = 6.dp
             ) {
                 controller.presetsState.presets.forEach { p ->
                     val active = p.id == editingId
@@ -264,12 +277,12 @@ internal fun EmbeddedSettingsModal(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
-                FieldLabel("服务商预设（点击快速填充 Base URL 与默认模型）", palette)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FieldLabel("服务商预设（支持左右拖动浏览，点击快速填充）", palette)
+                val providerRowScroll = rememberScrollState()
+                HorizontalDragRow(
+                    scrollState = providerRowScroll,
+                    fadeEdgeColor = palette.popupBg,
+                    horizontalSpacing = 6.dp
                 ) {
                     ApiProvider.entries.forEach { p ->
                         val active = provider == p
@@ -340,7 +353,7 @@ internal fun EmbeddedSettingsModal(
                             CompactTextField(
                                 value = apiKey,
                                 onValueChange = { apiKey = it },
-                                placeholder = "sk-...",
+                                placeholder = if (provider == ApiProvider.ANTHROPIC) "sk-ant-..." else "sk-...",
                                 palette = palette,
                                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation()
                             )
@@ -419,6 +432,121 @@ internal fun EmbeddedSettingsModal(
                     onDismiss()
                 },
                 onSaveAndClose = { saveCurrentAndDismiss(shouldDismiss = true) }
+            )
+        }
+    }
+}
+
+/**
+ * 桌面端单行横向拖动容器：
+ * - 鼠标左键按住左右拖动即可平移，超过阈值才进入拖动并消费事件，不误触子按钮点击；
+ * - 两侧在存在未显示项时渲染柔和渐变遮罩，提示可继续向左右浏览。
+ */
+@Composable
+private fun HorizontalDragRow(
+    scrollState: ScrollState,
+    fadeEdgeColor: Color,
+    horizontalSpacing: Dp = 6.dp,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .pointerInput(scrollState) {
+                var pressDown = false
+                var dragging = false
+                var startX = 0f
+                var lastX = 0f
+                val dragSlopPx = viewConfiguration.touchSlop.coerceAtLeast(6f)
+
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        when (event.type) {
+                            PointerEventType.Press -> {
+                                val first = event.changes.firstOrNull()
+                                if (first != null && event.buttons.isPrimaryPressed && scrollState.maxValue > 0) {
+                                    pressDown = true
+                                    dragging = false
+                                    startX = first.position.x
+                                    lastX = startX
+                                } else {
+                                    pressDown = false
+                                    dragging = false
+                                }
+                            }
+
+                            PointerEventType.Move -> {
+                                if (pressDown) {
+                                    val first = event.changes.firstOrNull()
+                                    if (first == null || !event.buttons.isPrimaryPressed) {
+                                        pressDown = false
+                                        dragging = false
+                                    } else {
+                                        val curX = first.position.x
+                                        if (!dragging && abs(curX - startX) > dragSlopPx) {
+                                            dragging = true
+                                        }
+                                        if (dragging) {
+                                            val dx = curX - lastX
+                                            if (dx != 0f) {
+                                                scrollState.dispatchRawDelta(-dx)
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                        lastX = curX
+                                    }
+                                }
+                            }
+
+                            PointerEventType.Release -> {
+                                if (dragging) {
+                                    event.changes.forEach { it.consume() }
+                                }
+                                pressDown = false
+                                dragging = false
+                            }
+
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scrollState),
+            horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content
+        )
+
+        if (scrollState.value > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(22.dp)
+                    .height(30.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(fadeEdgeColor, fadeEdgeColor.copy(alpha = 0f))
+                        )
+                    )
+            )
+        }
+        if (scrollState.maxValue > 0 && scrollState.value < scrollState.maxValue) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(22.dp)
+                    .height(30.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(fadeEdgeColor.copy(alpha = 0f), fadeEdgeColor)
+                        )
+                    )
             )
         }
     }

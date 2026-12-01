@@ -19,6 +19,7 @@ enum class ApiProvider(
     DEEPSEEK("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash", shortPresetName = "DeepSeek"),
     OPENAI("openai", "OpenAI", "https://api.openai.com/v1", "gpt-6.2-sol", shortPresetName = "OpenAI"),
     CHATGPT_SUBSCRIPTION("chatgpt_siwc", "ChatGPT 订阅（OAuth）", "https://api.openai.com/v1", "gpt-6.2-sol", requiresApiKey = false, shortPresetName = "ChatGPT"),
+    ANTHROPIC("anthropic", "Claude（Anthropic）", "https://api.anthropic.com/v1", "claude-sonnet-5-5", shortPresetName = "Claude"),
     GEMINI("gemini", "Gemini（Google）", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-hydrogen", shortPresetName = "Gemini"),
     SILICONFLOW("siliconflow", "SiliconFlow（硅基流动）", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-32B", shortPresetName = "SiliconFlow"),
     QWEN("qwen", "通义千问（阿里云百炼）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", shortPresetName = "通义千问"),
@@ -44,6 +45,24 @@ enum class ApiProvider(
     }
 }
 
+enum class ReasoningEffort(
+    val id: String,
+    val shortLabel: String,
+    val displayName: String,
+    val description: String
+) {
+    DEFAULT("default", "默认", "默认（跟随模型）", "不额外传参，由模型自行决定"),
+    OFF("off", "关闭", "关闭思考", "跳过深度思考，回复速度最快"),
+    LOW("low", "低", "低强度", "轻度推理，兼顾速度与准确度"),
+    MEDIUM("medium", "中", "中强度", "均衡思考深度，适合大多数选歌场景"),
+    HIGH("high", "高", "高强度", "充分深度推理，适合复杂品味分析与排单");
+
+    companion object {
+        fun fromId(id: String?): ReasoningEffort =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: DEFAULT
+    }
+}
+
 data class HostPreferences(
     val defaultPlaylistCount: Int = PluginConfig.DEFAULT_COUNT,
     val showSidebarEntry: Boolean = true,
@@ -58,10 +77,14 @@ data class AiSettings(
     val systemPrompt: String,
     val defaultPlaylistCount: Int,
     val showSidebarEntry: Boolean = true,
-    val autoSwitchToListLoop: Boolean = true
+    val autoSwitchToListLoop: Boolean = true,
+    val reasoningEffort: String = ReasoningEffort.DEFAULT.id
 ) {
     val provider: ApiProvider
         get() = ApiProvider.fromId(providerId) ?: ApiProvider.inferFromBaseUrl(baseUrl)
+
+    val effectiveReasoningEffort: ReasoningEffort
+        get() = ReasoningEffort.fromId(reasoningEffort)
 
     fun effectiveBaseUrl(): String {
         val p = provider
@@ -78,6 +101,8 @@ data class AiSettings(
     }
 
     fun isChatGptSubscription(): Boolean = provider == ApiProvider.CHATGPT_SUBSCRIPTION
+
+    fun isAnthropic(): Boolean = provider == ApiProvider.ANTHROPIC
 }
 
 object PluginConfig {

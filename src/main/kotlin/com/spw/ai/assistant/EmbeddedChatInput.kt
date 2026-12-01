@@ -52,8 +52,16 @@ internal fun ChatInputArea(
     inputText: String,
     inputFocused: Boolean,
     modelPickerExpanded: Boolean,
+    effortPickerExpanded: Boolean,
+    slashPaletteVisible: Boolean,
+    slashCommands: List<AuraSlashCommand>,
+    slashSelectedIndex: Int,
     onToggleModelPicker: () -> Unit,
-    onDismissModelPicker: () -> Unit,
+    onToggleEffortPicker: () -> Unit,
+    onToggleSlashPalette: () -> Unit,
+    onDismissAllPopups: () -> Unit,
+    onSlashMoveSelection: (Int) -> Unit,
+    onExecuteSlashCommand: (AuraSlashCommand) -> Unit,
     onInputChange: (String) -> Unit,
     onFocusChange: (Boolean) -> Unit
 ) {
@@ -62,6 +70,23 @@ internal fun ChatInputArea(
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
     ) {
+        if (controller.queuedPrompts.isNotEmpty()) {
+            QueuedPromptsStrip(
+                queued = controller.queuedPrompts,
+                isBusy = controller.isBusy,
+                palette = palette,
+                onPullToInput = { item ->
+                    controller.removeQueuedPrompt(item.id)
+                    val merged = if (inputText.isBlank()) item.text else "$inputText\n${item.text}"
+                    onInputChange(merged)
+                },
+                onRemove = { id -> controller.removeQueuedPrompt(id) },
+                onSendNextNow = { controller.flushNextQueuedPromptIfIdle() },
+                onClearAll = { controller.clearQueuedPrompts() }
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+
         val inputBorderColor = if (inputFocused) palette.accentBorder else palette.border
         Column(
             modifier = Modifier
@@ -80,7 +105,11 @@ internal fun ChatInputArea(
             ) {
                 if (inputText.isEmpty()) {
                     BasicText(
-                        text = "问问 Aura 你的听歌品味，或让它从曲库挑歌直接生成临时歌单播放...",
+                        text = if (controller.isBusy) {
+                            "AI 正在回复，继续输入并按 Enter 可加入排队..."
+                        } else {
+                            "问问 Aura 你的听歌品味，或输入 / 使用快捷指令..."
+                        },
                         style = TextStyle(
                             fontFamily = palette.fontFamily,
                             color = palette.textMuted,
@@ -92,7 +121,7 @@ internal fun ChatInputArea(
                 }
                 BasicTextField(
                     value = inputText,
-                    onValueChange = { if (!controller.isBusy) onInputChange(it) },
+                    onValueChange = { onInputChange(it) },
                     textStyle = TextStyle(
                         fontFamily = palette.fontFamily,
                         color = palette.textPrimary,
@@ -104,15 +133,61 @@ internal fun ChatInputArea(
                         .fillMaxWidth()
                         .onFocusChanged { onFocusChange(it.isFocused) }
                         .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown &&
-                                (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
-                                !event.isShiftPressed
-                            ) {
-                                if (!controller.isBusy && inputText.isNotBlank()) {
-                                    val toSend = inputText
-                                    onInputChange("")
-                                    onDismissModelPicker()
-                                    controller.sendMessage(toSend)
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+
+                            if (slashPaletteVisible) {
+                                when (event.key) {
+                                    Key.DirectionUp -> {
+                                        if (slashCommands.isNotEmpty()) {
+                                            val next = (slashSelectedIndex - 1 + slashCommands.size) % slashCommands.size
+                                            onSlashMoveSelection(next)
+                                        }
+                                        return@onPreviewKeyEvent true
+                                    }
+
+                                    Key.DirectionDown -> {
+                                        if (slashCommands.isNotEmpty()) {
+                                            val next = (slashSelectedIndex + 1) % slashCommands.size
+                                            onSlashMoveSelection(next)
+                                        }
+                                        return@onPreviewKeyEvent true
+                                    }
+
+                                    Key.Tab -> {
+                                        if (slashCommands.isNotEmpty()) {
+                                            val target = slashCommands[slashSelectedIndex.coerceIn(0, slashCommands.lastIndex)]
+                                            onExecuteSlashCommand(target)
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
+
+                                    Key.Escape -> {
+                                        onDismissAllPopups()
+                                        if (inputText == "/") onInputChange("")
+                                        return@onPreviewKeyEvent true
+                                    }
+
+                                    Key.Enter, Key.NumPadEnter -> {
+                                        if (!event.isShiftPressed && slashCommands.isNotEmpty()) {
+                                            val target = slashCommands[slashSelectedIndex.coerceIn(0, slashCommands.lastIndex)]
+                                            onExecuteSlashCommand(target)
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
+                                }
+                            }
+
+                            if ((event.key == Key.Enter || event.key == Key.NumPadEnter) && !event.isShiftPressed) {
+                                if (inputText.isNotBlank()) {
+                                    val exactSlash = AuraSlashCommands.findExactMatch(inputText)
+                                    if (exactSlash != null) {
+                                        onExecuteSlashCommand(exactSlash)
+                                    } else {
+                                        val toSend = inputText
+                                        onInputChange("")
+                                        onDismissAllPopups()
+                                        controller.sendMessage(toSend)
+                                    }
                                 }
                                 true
                             } else {
@@ -125,6 +200,7 @@ internal fun ChatInputArea(
             Spacer(Modifier.height(8.dp))
 
             val activePreset = controller.activePreset()
+            val activeEffort = controller.activeReasoningEffort()
             val configuredPresets = controller.configuredPresets()
             val canSwitchModels = configuredPresets.size > 1 ||
                 (configuredPresets.size == 1 && configuredPresets.first().id != activePreset.id)
@@ -134,92 +210,485 @@ internal fun ChatInputArea(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val pickerInteraction = remember { MutableInteractionSource() }
-                val pickerHovered by pickerInteraction.collectIsHoveredAsState()
-                val pickerBg = when {
-                    modelPickerExpanded -> if (palette.isDark) Color(0x1CFFFFFF) else Color(0x14000000)
-                    pickerHovered -> if (palette.isDark) Color(0x12FFFFFF) else Color(0x0D000000)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val pickerInteraction = remember { MutableInteractionSource() }
+                    val pickerHovered by pickerInteraction.collectIsHoveredAsState()
+                    val pickerBg = when {
+                        modelPickerExpanded -> if (palette.isDark) Color(0x1CFFFFFF) else Color(0x14000000)
+                        pickerHovered -> if (palette.isDark) Color(0x12FFFFFF) else Color(0x0D000000)
+                        else -> Color.Transparent
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(pickerBg)
+                            .hoverable(interactionSource = pickerInteraction)
+                            .clickable(
+                                interactionSource = pickerInteraction,
+                                indication = null
+                            ) {
+                                if (canSwitchModels) {
+                                    onToggleModelPicker()
+                                } else {
+                                    onDismissAllPopups()
+                                    controller.openSettingsOverlay()
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        BasicText(
+                            text = activePreset.model.ifBlank { activePreset.name },
+                            style = TextStyle(
+                                fontFamily = palette.fontFamily,
+                                color = palette.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (activePreset.name.isNotBlank() && !activePreset.name.equals(activePreset.model, ignoreCase = true)) {
+                            BasicText(
+                                text = activePreset.name,
+                                style = TextStyle(
+                                    fontFamily = palette.fontFamily,
+                                    color = palette.textMuted,
+                                    fontSize = 11.sp
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (canSwitchModels) {
+                            ChevronIcon(expanded = modelPickerExpanded, color = palette.textMuted)
+                        }
+                    }
+
+                    // 思考强度快捷胶囊（Antigravity 风格）
+                    val effortInteraction = remember { MutableInteractionSource() }
+                    val effortHovered by effortInteraction.collectIsHoveredAsState()
+                    val isCustomEffort = activeEffort != ReasoningEffort.DEFAULT
+                    val effortBg = when {
+                        effortPickerExpanded -> if (palette.isDark) Color(0x1CFFFFFF) else Color(0x14000000)
+                        effortHovered -> if (palette.isDark) Color(0x12FFFFFF) else Color(0x0D000000)
+                        else -> Color.Transparent
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(effortBg)
+                            .hoverable(interactionSource = effortInteraction)
+                            .clickable(
+                                interactionSource = effortInteraction,
+                                indication = null,
+                                onClick = onToggleEffortPicker
+                            )
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        ReasoningBulbIcon(
+                            color = if (isCustomEffort) palette.accentText else palette.textMuted,
+                            size = 13.dp
+                        )
+                        BasicText(
+                            text = "思考 · ${activeEffort.shortLabel}",
+                            style = TextStyle(
+                                fontFamily = palette.fontFamily,
+                                color = if (isCustomEffort) palette.textPrimary else palette.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isCustomEffort) FontWeight.Medium else FontWeight.Normal
+                            ),
+                            maxLines = 1
+                        )
+                        ChevronIcon(expanded = effortPickerExpanded, color = palette.textMuted)
+                    }
+
+                    // `/` 快捷指令触发胶囊
+                    val slashInteraction = remember { MutableInteractionSource() }
+                    val slashHovered by slashInteraction.collectIsHoveredAsState()
+                    val slashBg = when {
+                        slashPaletteVisible -> if (palette.isDark) Color(0x1CFFFFFF) else Color(0x14000000)
+                        slashHovered -> if (palette.isDark) Color(0x12FFFFFF) else Color(0x0D000000)
+                        else -> Color.Transparent
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(slashBg)
+                            .hoverable(interactionSource = slashInteraction)
+                            .clickable(
+                                interactionSource = slashInteraction,
+                                indication = null,
+                                onClick = onToggleSlashPalette
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        SlashCommandIcon(
+                            color = if (slashPaletteVisible) palette.accentText else palette.textMuted,
+                            size = 13.dp
+                        )
+                        BasicText(
+                            text = "指令",
+                            style = TextStyle(
+                                fontFamily = palette.fontFamily,
+                                color = if (slashPaletteVisible) palette.textPrimary else palette.textMuted,
+                                fontSize = 11.5.sp
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                val hasInput = inputText.isNotBlank()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (controller.isBusy) {
+                        val stopInteraction = remember { MutableInteractionSource() }
+                        val stopHovered by stopInteraction.collectIsHoveredAsState()
+                        val stopBg = if (hasInput) {
+                            if (stopHovered) palette.errorSoft.copy(alpha = (palette.errorSoft.alpha + 0.08f).coerceAtMost(0.32f))
+                            else palette.errorSoft
+                        } else {
+                            if (stopHovered) palette.error.copy(alpha = 0.86f) else palette.error
+                        }
+                        val stopIconColor = if (hasInput) palette.error else Color.White
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(stopBg)
+                                .hoverable(interactionSource = stopInteraction)
+                                .clickable {
+                                    onDismissAllPopups()
+                                    controller.stopCurrentRequest()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            StopSquareIcon(color = stopIconColor, size = 11.dp)
+                        }
+                    }
+
+                    if (!controller.isBusy || hasInput) {
+                        val btnInteraction = remember { MutableInteractionSource() }
+                        val btnHovered by btnInteraction.collectIsHoveredAsState()
+                        val btnBg = when {
+                            hasInput && btnHovered -> palette.accent.copy(alpha = 0.88f)
+                            hasInput -> palette.accent
+                            else -> palette.accent.copy(alpha = 0.35f)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(btnBg)
+                                .hoverable(interactionSource = btnInteraction)
+                                .clickable {
+                                    onDismissAllPopups()
+                                    if (inputText.isNotBlank()) {
+                                        val exactSlash = AuraSlashCommands.findExactMatch(inputText)
+                                        if (exactSlash != null) {
+                                            onExecuteSlashCommand(exactSlash)
+                                        } else {
+                                            val toSend = inputText
+                                            onInputChange("")
+                                            controller.sendMessage(toSend)
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SendRightArrowIcon(color = Color.White, size = 15.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueuedPromptsStrip(
+    queued: List<QueuedPrompt>,
+    isBusy: Boolean,
+    palette: SpwPalette,
+    onPullToInput: (QueuedPrompt) -> Unit,
+    onRemove: (Long) -> Unit,
+    onSendNextNow: () -> Unit,
+    onClearAll: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.subtleBg)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                QueueListIcon(color = palette.accentText, size = 12.dp)
+                BasicText(
+                    text = if (isBusy) {
+                        "待发送队列 (${queued.size}) · 当前回复完成后自动依次发送"
+                    } else {
+                        "待发送队列 (${queued.size})"
+                    },
+                    style = TextStyle(
+                        fontFamily = palette.fontFamily,
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!isBusy) {
+                    val sendNowInteraction = remember { MutableInteractionSource() }
+                    val sendNowHovered by sendNowInteraction.collectIsHoveredAsState()
+                    BasicText(
+                        text = "立即发送",
+                        style = TextStyle(
+                            fontFamily = palette.fontFamily,
+                            color = if (sendNowHovered) palette.textPrimary else palette.accentText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .hoverable(interactionSource = sendNowInteraction)
+                            .clickable(onClick = onSendNextNow)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+                val clearInteraction = remember { MutableInteractionSource() }
+                val clearHovered by clearInteraction.collectIsHoveredAsState()
+                BasicText(
+                    text = "清空",
+                    style = TextStyle(
+                        fontFamily = palette.fontFamily,
+                        color = if (clearHovered) palette.error else palette.textMuted,
+                        fontSize = 11.sp
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .hoverable(interactionSource = clearInteraction)
+                        .clickable(onClick = onClearAll)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 104.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            queued.forEachIndexed { idx, item ->
+                val rowInteraction = remember(item.id) { MutableInteractionSource() }
+                val rowHovered by rowInteraction.collectIsHoveredAsState()
+                val editInteraction = remember(item.id) { MutableInteractionSource() }
+                val editHovered by editInteraction.collectIsHoveredAsState()
+                val removeInteraction = remember(item.id) { MutableInteractionSource() }
+                val removeHovered by removeInteraction.collectIsHoveredAsState()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (rowHovered) palette.hoverBg else Color.Transparent)
+                        .hoverable(interactionSource = rowInteraction)
+                        .clickable { onPullToInput(item) }
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.accentSoft)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = "${idx + 1}",
+                                style = TextStyle(
+                                    fontFamily = palette.fontFamily,
+                                    color = palette.accentText,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                        BasicText(
+                            text = item.text.replace('\n', ' '),
+                            style = TextStyle(
+                                fontFamily = palette.fontFamily,
+                                color = palette.textPrimary,
+                                fontSize = 12.sp
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (rowHovered || editHovered || removeHovered) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (editHovered) palette.subtleBg else Color.Transparent)
+                                    .hoverable(interactionSource = editInteraction)
+                                    .clickable { onPullToInput(item) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                EditPencilIcon(
+                                    color = if (editHovered) palette.textPrimary else palette.textMuted,
+                                    size = 10.dp
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (removeHovered) palette.errorSoft else Color.Transparent)
+                                .hoverable(interactionSource = removeInteraction)
+                                .clickable { onRemove(item.id) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CloseCrossIcon(
+                                color = if (removeHovered) palette.error else palette.textMuted,
+                                size = 8.5.dp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ReasoningEffortMenu(
+    activeEffort: ReasoningEffort,
+    palette: SpwPalette,
+    onSelect: (ReasoningEffort) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .widthIn(min = 240.dp, max = 300.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.popupBg)
+            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .padding(vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ReasoningBulbIcon(color = palette.accentText, size = 12.dp)
+            BasicText(
+                text = "思考强度（按当前预设保存）",
+                style = TextStyle(
+                    fontFamily = palette.fontFamily,
+                    color = palette.textMuted,
+                    fontSize = 11.sp
+                )
+            )
+        }
+
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            ReasoningEffort.entries.forEach { effort ->
+                val isSelected = effort == activeEffort
+                val rowInteraction = remember(effort.id) { MutableInteractionSource() }
+                val rowHovered by rowInteraction.collectIsHoveredAsState()
+                val rowBg = when {
+                    rowHovered -> palette.hoverBg
+                    isSelected -> palette.subtleBg
                     else -> Color.Transparent
                 }
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(pickerBg)
-                        .hoverable(interactionSource = pickerInteraction)
-                        .clickable(
-                            interactionSource = pickerInteraction,
-                            indication = null
-                        ) {
-                            if (canSwitchModels) {
-                                onToggleModelPicker()
-                            } else {
-                                onDismissModelPicker()
-                                controller.openSettingsOverlay()
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(rowBg)
+                        .hoverable(interactionSource = rowInteraction)
+                        .clickable { onSelect(effort) }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    BasicText(
-                        text = activePreset.model.ifBlank { activePreset.name },
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = palette.textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (activePreset.name.isNotBlank() && !activePreset.name.equals(activePreset.model, ignoreCase = true)) {
+                    Column(modifier = Modifier.weight(1f)) {
                         BasicText(
-                            text = activePreset.name,
+                            text = effort.displayName,
+                            style = TextStyle(
+                                fontFamily = palette.fontFamily,
+                                color = palette.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            maxLines = 1
+                        )
+                        BasicText(
+                            text = effort.description,
                             style = TextStyle(
                                 fontFamily = palette.fontFamily,
                                 color = palette.textMuted,
-                                fontSize = 11.sp
+                                fontSize = 10.5.sp
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (canSwitchModels) {
-                        ChevronIcon(expanded = modelPickerExpanded, color = palette.textMuted)
-                    }
-                }
-
-                val canSend = !controller.isBusy && inputText.isNotBlank()
-                val btnInteraction = remember { MutableInteractionSource() }
-                val btnHovered by btnInteraction.collectIsHoveredAsState()
-                val btnBg = when {
-                    controller.isBusy -> palette.error
-                    canSend && btnHovered -> palette.accent.copy(alpha = 0.88f)
-                    canSend -> palette.accent
-                    else -> palette.accent.copy(alpha = 0.35f)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(btnBg)
-                        .hoverable(interactionSource = btnInteraction)
-                        .clickable {
-                            onDismissModelPicker()
-                            if (controller.isBusy) {
-                                controller.stopCurrentRequest()
-                            } else if (inputText.isNotBlank()) {
-                                val toSend = inputText
-                                onInputChange("")
-                                controller.sendMessage(toSend)
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (controller.isBusy) {
-                        StopSquareIcon(color = Color.White, size = 11.dp)
-                    } else {
-                        SendRightArrowIcon(color = Color.White, size = 15.dp)
+                    if (isSelected) {
+                        Spacer(Modifier.width(8.dp))
+                        CheckMarkIcon(color = palette.accentText, size = 13.dp)
                     }
                 }
             }
