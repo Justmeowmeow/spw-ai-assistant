@@ -1,6 +1,9 @@
-# SPW AI 音乐助手（Salt Player for Windows 插件）
+# Aura · SPW AI 音乐助手
 
-基于 [spw-workshop-api](https://github.com/Moriafly/spw-workshop-api) 开发的 Salt Player for Windows（SPW `1.19.3.0`）创意工坊插件。原生内嵌于 Salt Player 界面中，支持自定义 OpenAI 兼容 API 与多组预设管理、SSE 流式对话与 Markdown（含表格）渲染，结合本地曲库进行音乐品味分析与智能选歌，并支持一键将推荐歌单载入 SPW 当前播放队列开播。
+[![Release](https://img.shields.io/github/v/release/Justmeowmeow/spw-ai-assistant?include_prereleases&style=flat-square)](https://github.com/Justmeowmeow/spw-ai-assistant/releases)
+[![License](https://img.shields.io/github/license/Justmeowmeow/spw-ai-assistant?style=flat-square)](LICENSE)
+
+**Aura** 是一款基于 [spw-workshop-api](https://github.com/Moriafly/spw-workshop-api) 开发的 Salt Player for Windows（SPW `1.19.3.0`）AI 音乐助手插件。原生内嵌于 Salt Player 界面中，支持自定义 OpenAI 兼容 API 与多组预设管理、SSE 流式对话与 Markdown（含表格）渲染，结合本地曲库进行音乐品味分析与智能选歌，并支持一键将推荐歌单载入 SPW 当前播放队列开播。
 
 ## 功能特性
 
@@ -30,27 +33,18 @@
 
 1. 前往 [Releases](https://github.com/Justmeowmeow/spw-ai-assistant/releases) 下载最新的 `.spmod` 插件包，在 Salt Player for Windows 的「设置 → 模组管理」中本地导入并启用。
 2. 授权插件所需的 `key-bindings`、`library-read` 与 `class-transform` 权限。
-3. 在「设置 → 模组管理 → AI 音乐助手」中点击 **「模型与预设管理」**：
+3. 在「设置 → 模组管理 → Aura / AI 音乐助手」中点击 **「模型与预设管理」**：
    - 选择 **服务商预设**（如 DeepSeek、OpenAI 或本地 Ollama）；
    - 填写 **API Key**（本地 Ollama 可留空）；
    - 点击 **模型** 下拉栏自动拉取并点选可用模型，点击 **测试连接** 验证后 **保存并启用** 即可使用。
 
-## 从源码构建
-
-- 环境要求：**JDK 25**（推荐 Eclipse Temurin 25 LTS）
-- 构建与测试命令：
-
-```powershell
-# 运行单元测试
-.\gradlew.bat test
-
-# 打包 .spmod 插件（输出到 build/libs/）
-.\gradlew.bat plugin
-```
-
 ## 所需权限与隐私说明
 
 - `library-read`：只读访问本地曲库元数据与当前播放歌曲信息，不修改本地音频文件或曲库数据库。
-- `key-bindings`：注册打开 AI 音乐助手的应用内快捷键。
+- `key-bindings`：注册打开 Aura 助手页面的应用内快捷键。
 - `class-transform`：用于在 Salt Player 原生界面中嵌入左侧栏 / 顶部标题栏入口与主对话页面，并联动路由切换与播放队列载入。
 - **隐私与密钥安全**：插件不内置任何第三方中转服务器，仅在你主动提问时将必要的曲库统计或检索结果发送至你配置的 API 地址；API Key、多组预设与对话历史仅保存在本机用户目录（`~/.spw-ai-assistant/` 与 SPW 插件数据目录）中，请勿将本地配置文件公开分享。
+
+## 开源协议
+
+本项目基于 [Apache-2.0](LICENSE) 协议开源。
