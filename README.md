@@ -31,6 +31,7 @@
 | --- | --- | --- |
 | DeepSeek | 官方兼容端点 | 必填 |
 | OpenAI | 官方兼容端点 | 必填 |
+| ChatGPT 订阅（OAuth） | 浏览器授权登录，使用 ChatGPT 订阅额度 | 免 Key |
 | Gemini (Google) | Google OpenAI 兼容端点 | 必填 |
 | SiliconFlow（硅基流动） | 国内聚合模型端点 | 必填 |
 | 通义千问（阿里云百炼） | 阿里云兼容端点 | 必填 |

@@ -191,7 +191,7 @@ class EmbeddedUiHooks(
                 sidebarHookInstalled = true
                 println("[SPW-AI] 左侧边栏回退入口 Hook 安装成功。")
             }.onFailure { err ->
-                println("[SPW-AI] 左侧边栏入口 Hook 安装失败，仍可通过 Ctrl+Alt+A 呼出内嵌页面：${err.message}")
+                println("[SPW-AI] 左侧边栏入口 Hook 安装失败：${err.message}")
             }
         }
 

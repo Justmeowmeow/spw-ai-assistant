@@ -12,18 +12,20 @@ enum class ApiProvider(
     val displayName: String,
     val defaultBaseUrl: String,
     val defaultModel: String,
-    val requiresApiKey: Boolean = true
+    val requiresApiKey: Boolean = true,
+    val shortPresetName: String = displayName
 ) {
-    DEEPSEEK("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
-    OPENAI("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-    GEMINI("gemini", "Gemini（Google）", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
-    SILICONFLOW("siliconflow", "SiliconFlow（硅基流动）", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-72B-Instruct"),
-    QWEN("qwen", "通义千问（阿里云百炼）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
-    ZHIPU("zhipu", "智谱 AI（BigModel）", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
-    MOONSHOT("moonshot", "Moonshot（Kimi）", "https://api.moonshot.cn/v1", "moonshot-v1-8k"),
-    OPENROUTER("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
-    OLLAMA("ollama", "本地 Ollama（免 Key）", "http://localhost:11434/v1", "qwen2.5:7b", requiresApiKey = false),
-    CUSTOM("custom", "自定义（手动填写 Base URL）", "https://api.openai.com/v1", "gpt-4o-mini");
+    DEEPSEEK("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash", shortPresetName = "DeepSeek"),
+    OPENAI("openai", "OpenAI", "https://api.openai.com/v1", "gpt-6.2-sol", shortPresetName = "OpenAI"),
+    CHATGPT_SUBSCRIPTION("chatgpt_siwc", "ChatGPT 订阅（OAuth）", "https://api.openai.com/v1", "gpt-6.2-sol", requiresApiKey = false, shortPresetName = "ChatGPT"),
+    GEMINI("gemini", "Gemini（Google）", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-hydrogen", shortPresetName = "Gemini"),
+    SILICONFLOW("siliconflow", "SiliconFlow（硅基流动）", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-32B", shortPresetName = "SiliconFlow"),
+    QWEN("qwen", "通义千问（阿里云百炼）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", shortPresetName = "通义千问"),
+    ZHIPU("zhipu", "智谱 AI（BigModel）", "https://open.bigmodel.cn/api/paas/v4", "glm-5", shortPresetName = "智谱 AI"),
+    MOONSHOT("moonshot", "Moonshot（Kimi）", "https://api.moonshot.cn/v1", "kimi-k2.6", shortPresetName = "Kimi"),
+    OPENROUTER("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-6.2-sol", shortPresetName = "OpenRouter"),
+    OLLAMA("ollama", "本地 Ollama（免 Key）", "http://localhost:11434/v1", "qwen3:8b", requiresApiKey = false, shortPresetName = "Ollama"),
+    CUSTOM("custom", "自定义（手动填写 Base URL）", "https://api.openai.com/v1", "gpt-6.2-sol", shortPresetName = "自定义");
 
     override fun toString(): String = displayName
 
@@ -35,7 +37,7 @@ enum class ApiProvider(
             val normalized = baseUrl.trim().trimEnd('/').lowercase()
             if (normalized.isEmpty()) return DEEPSEEK
             return entries.firstOrNull {
-                it != CUSTOM && it.defaultBaseUrl.trimEnd('/').lowercase() == normalized
+                it != CUSTOM && it != CHATGPT_SUBSCRIPTION && it.defaultBaseUrl.trimEnd('/').lowercase() == normalized
             } ?: CUSTOM
         }
     }
@@ -67,6 +69,8 @@ data class AiSettings(
         if (!provider.requiresApiKey) return false
         return !PluginConfig.isLocalEndpoint(effectiveBaseUrl())
     }
+
+    fun isChatGptSubscription(): Boolean = provider == ApiProvider.CHATGPT_SUBSCRIPTION
 }
 
 object PluginConfig {
@@ -80,7 +84,7 @@ object PluginConfig {
     const val KEY_AUTO_LIST_LOOP = "playback.auto_list_loop"
 
     const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
-    const val DEFAULT_MODEL = "deepseek-chat"
+    const val DEFAULT_MODEL = "deepseek-flash"
     const val DEFAULT_COUNT = 15
 
     @Volatile

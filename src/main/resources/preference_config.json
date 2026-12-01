@@ -48,15 +48,8 @@
         },
         {
           "type": "button",
-          "title": "打开 Aura",
-          "summary": "切换到 Aura 界面（也可点击入口或按快捷键 Ctrl+Alt+A）",
-          "arrow_type": "none",
-          "on_click": "com.spw.ai.assistant.AiAssistantPlugin.openChatWindow"
-        },
-        {
-          "type": "button",
           "title": "检查更新",
-          "summary": "当前版本 1.2.1 · 检查 GitHub Releases 最新版本",
+          "summary": "当前版本 1.2.2 · 检查 GitHub Releases 最新版本",
           "arrow_type": "link",
           "on_click": "com.spw.ai.assistant.AiAssistantPlugin.checkForUpdates"
         }

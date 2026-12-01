@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.spw.ai.assistant"
-version = "1.2.1"
+version = "1.2.2"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_25
@@ -60,12 +60,11 @@ spmod {
     PluginId = "com.spw.ai.assistant"
     PluginName = "Aura"
     PluginDescription = "AI 音乐助手 · 支持自定义 OpenAI 兼容 API 与多组预设切换，内嵌 SPW 原生界面，流式对话结合本地曲库智能选歌并一键载入播放队列开播"
-    PluginVersion = "1.2.1"
+    PluginVersion = "1.2.2"
     PluginProvider = "Justmeowmeow"
     PluginHasConfig = true
     PluginOpenSourceUrl = "https://github.com/Justmeowmeow/spw-ai-assistant"
     PluginPermissions = listOf(
-        PluginPermission.KEY_BINDINGS,
         PluginPermission.LIBRARY_READ,
         PluginPermission.CLASS_TRANSFORM
     )

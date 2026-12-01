@@ -253,15 +253,16 @@ internal fun EmbeddedSettingsModal(
                         loadPresetIntoForm(p)
                     }
                 }
+                val isCreatingNewPreset = controller.presetsState.presets.none { it.id == editingId }
                 SoftTagButton(
                     text = "+ 新建预设",
-                    bg = palette.accentSoft,
-                    fg = palette.accentText,
-                    borderColor = palette.accentBorder
+                    bg = if (isCreatingNewPreset) palette.accent else palette.accentSoft,
+                    fg = if (isCreatingNewPreset) Color.White else palette.accentText,
+                    borderColor = if (isCreatingNewPreset) null else palette.accentBorder
                 ) {
                     editingId = LocalDataStore.newId()
-                    name = "新预设"
                     provider = ApiProvider.DEEPSEEK
+                    name = provider.shortPresetName
                     baseUrl = provider.defaultBaseUrl
                     apiKey = ""
                     model = provider.defaultModel
@@ -303,44 +304,75 @@ internal fun EmbeddedSettingsModal(
                             fg = if (active) Color.White else palette.textPrimary,
                             borderColor = if (active) null else palette.border
                         ) {
+                            val changed = provider != p
+                            val trimmedName = name.trim()
+                            val isDefaultPresetName = trimmedName.isEmpty() ||
+                                trimmedName == "新预设" ||
+                                ApiProvider.entries.any {
+                                    it.shortPresetName.equals(trimmedName, ignoreCase = true) ||
+                                        it.displayName.equals(trimmedName, ignoreCase = true)
+                                }
                             provider = p
+                            if (changed && isDefaultPresetName) {
+                                name = p.shortPresetName
+                            }
                             if (p != ApiProvider.CUSTOM) {
                                 baseUrl = p.defaultBaseUrl
-                                if (model.isBlank() || ApiProvider.entries.any { it.defaultModel == model }) {
+                                if (changed || model.isBlank()) {
                                     model = p.defaultModel
                                 }
+                            } else if (model.isBlank()) {
+                                model = p.defaultModel
                             }
                         }
                     }
                 }
 
                 FieldLabel("预设名称", palette)
-                CompactTextField(name, { name = it }, "例如：DeepSeek 主力", palette)
+                CompactTextField(name, { name = it }, "例如：DeepSeek 主力 / ChatGPT 订阅", palette)
 
-                FieldLabel("API Base URL", palette)
-                CompactTextField(
-                    value = if (provider != ApiProvider.CUSTOM) provider.defaultBaseUrl else baseUrl,
-                    onValueChange = {
-                        provider = ApiProvider.CUSTOM
-                        baseUrl = it
-                    },
-                    placeholder = "https://api.deepseek.com/v1",
-                    palette = palette
-                )
+                if (provider == ApiProvider.CHATGPT_SUBSCRIPTION) {
+                    FieldLabel("ChatGPT 订阅授权（Sign in with ChatGPT）", palette)
+                    ChatGptAuthCard(
+                        authState = controller.chatGptAuthState,
+                        authBusy = controller.chatGptAuthBusy,
+                        palette = palette,
+                        onSignIn = {
+                            controller.signInWithChatGptAsync { loadedModels ->
+                                if (loadedModels.isNotEmpty() && model !in loadedModels) {
+                                    model = loadedModels.first()
+                                }
+                            }
+                        },
+                        onCancelSignIn = { controller.cancelChatGptSignIn() },
+                        onSignOut = { controller.signOutChatGpt() }
+                    )
+                } else {
+                    FieldLabel("API Base URL", palette)
+                    CompactTextField(
+                        value = if (provider != ApiProvider.CUSTOM) provider.defaultBaseUrl else baseUrl,
+                        onValueChange = {
+                            provider = ApiProvider.CUSTOM
+                            baseUrl = it
+                        },
+                        placeholder = "https://api.deepseek.com/v1",
+                        palette = palette
+                    )
 
-                FieldLabel(if (provider.requiresApiKey) "API Key" else "API Key（当前服务商可留空）", palette)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        CompactTextField(
-                            value = apiKey,
-                            onValueChange = { apiKey = it },
-                            placeholder = "sk-...",
-                            palette = palette,
-                            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation()
-                        )
-                    }
-                    GhostButton(if (showKey) "隐藏" else "显示", palette) {
-                        showKey = !showKey
+                    FieldLabel(if (provider.requiresApiKey) "API Key" else "API Key（当前服务商可留空）", palette)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            CompactTextField(
+                                value = apiKey,
+                                onValueChange = { apiKey = it },
+                                placeholder = "sk-...",
+                                palette = palette,
+                                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation()
+                            )
+                        }
+                        GhostButton(if (showKey) "隐藏" else "显示", palette) {
+                            showKey = !showKey
+                        }
                     }
                 }
 

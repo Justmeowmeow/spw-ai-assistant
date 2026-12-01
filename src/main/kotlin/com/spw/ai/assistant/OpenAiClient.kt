@@ -124,7 +124,10 @@ internal class SseAccumulator {
 }
 
 class OpenAiClient(
-    private val libraryService: LibraryService
+    private val libraryService: LibraryService,
+    private val chatGptTokenProvider: (forceRefresh: Boolean) -> String = {
+        throw IllegalStateException("尚未初始化 ChatGPT OAuth 认证服务。")
+    }
 ) {
     private val conversationHistory = mutableListOf<JSONObject>()
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
@@ -151,6 +154,9 @@ class OpenAiClient(
     }
 
     fun fetchModels(settings: AiSettings): List<String> {
+        if (settings.isChatGptSubscription()) {
+            return fetchModelsWithChatGptOAuth(settings)
+        }
         if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
             throw IllegalStateException("请先填写 API Key 再获取模型列表（本地 Ollama 可留空）。")
         }
@@ -176,7 +182,45 @@ class OpenAiClient(
         }
     }
 
+    private fun fetchModelsWithChatGptOAuth(settings: AiSettings): List<String> {
+        val endpoint = resolveModelsEndpoint(settings.effectiveBaseUrl())
+        var attempt = 0
+        while (attempt < 2) {
+            val token = chatGptTokenProvider(attempt > 0)
+            val conn = openConnection(
+                url = endpoint,
+                method = "GET",
+                apiKey = token,
+                accept = "application/json",
+                connectTimeoutMs = 15_000,
+                readTimeoutMs = 30_000
+            )
+            try {
+                val status = conn.responseCode
+                val body = readResponseBody(conn, status)
+                if (status == 401 && attempt == 0) {
+                    attempt++
+                    continue
+                }
+                if (status !in 200..299) {
+                    val errMsg = extractErrorMessage(body).ifBlank { "HTTP $status" }
+                    throw IllegalStateException("获取 ChatGPT 订阅模型列表失败（$status）：$errMsg")
+                }
+                return parseModelIds(body)
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IllegalStateException("ChatGPT 登录令牌校验失败，请重新点击「使用 ChatGPT 登录」。")
+    }
+
     fun testConnection(settings: AiSettings): String {
+        if (settings.isChatGptSubscription()) {
+            val startedAt = System.currentTimeMillis()
+            val models = fetchModelsWithChatGptOAuth(settings)
+            val elapsed = System.currentTimeMillis() - startedAt
+            return "ChatGPT 订阅连接成功（可用 ${models.size} 个模型，耗时 ${elapsed}ms）"
+        }
         if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
             throw IllegalStateException("请先填写 API Key（本地 Ollama 可留空）。")
         }
@@ -207,8 +251,8 @@ class OpenAiClient(
         onDelta: (String) -> Unit = {},
         isCancelled: () -> Boolean = { false }
     ): ChatReply {
-        if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
-            throw IllegalStateException("请先填写 API Key（点击顶部“API 设置”或在 SPW 插件设置页配置；本地 Ollama 可留空）。")
+        if (!settings.isChatGptSubscription() && settings.requiresApiKey() && settings.apiKey.isBlank()) {
+            throw IllegalStateException("请先填写 API Key（点击顶部设置图标或在 SPW 插件设置页配置；本地 Ollama 可留空）。")
         }
 
         // 确保曲库在对话前至少加载一次，便于工具调用与编号映射
@@ -219,6 +263,30 @@ class OpenAiClient(
         val userObj = JSONObject()
             .put("role", "user")
             .put("content", userMessage)
+
+        if (settings.isChatGptSubscription()) {
+            val inputItems = mutableListOf<JSONObject>()
+            synchronized(this) {
+                conversationHistory.forEach { inputItems.add(JSONObject(it.toString())) }
+            }
+            inputItems.add(userObj)
+
+            var latestProposal: PlaylistProposal? = null
+            val (finalReply, streamed) = runResponsesToolLoop(
+                instructions = systemPrompt,
+                inputItems = inputItems,
+                settings = settings,
+                onStatus = onStatus,
+                onDelta = onDelta,
+                isCancelled = isCancelled,
+                onProposal = { latestProposal = it }
+            )
+            if (latestProposal == null) {
+                latestProposal = parseFallbackProposal(finalReply)
+            }
+            recordTurn(userObj, finalReply)
+            return ChatReply(finalReply, latestProposal, streamed = streamed)
+        }
 
         val workingMessages = mutableListOf<JSONObject>()
         workingMessages.add(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -659,16 +727,165 @@ class OpenAiClient(
                 if (id.isNotEmpty()) ids.add(id)
             }
         }
-        // 兼容 Ollama / 部分兼容端点返回 models[].name 或 models[].id
+        // 兼容 OpenAI SIWC（models[].slug 且 visibility == "list"）以及 Ollama（models[].name / models[].id）
         val modelsArr = obj.optJSONArray("models")
         if (modelsArr != null) {
             for (i in 0 until modelsArr.length()) {
                 val item = modelsArr.optJSONObject(i) ?: continue
-                val id = item.optString("id", "").ifBlank { item.optString("name", "") }.trim()
+                val visibility = item.optString("visibility", "").trim()
+                if (visibility.isNotEmpty() && !visibility.equals("list", ignoreCase = true)) {
+                    continue
+                }
+                val id = item.optString("slug", "")
+                    .ifBlank { item.optString("id", "") }
+                    .ifBlank { item.optString("name", "") }
+                    .trim()
                 if (id.isNotEmpty()) ids.add(id)
             }
         }
         return ids.sorted()
+    }
+
+    private fun runResponsesToolLoop(
+        instructions: String,
+        inputItems: MutableList<JSONObject>,
+        settings: AiSettings,
+        onStatus: (String) -> Unit,
+        onDelta: (String) -> Unit,
+        isCancelled: () -> Boolean,
+        onProposal: (PlaylistProposal) -> Unit
+    ): Pair<String, Boolean> {
+        val tools = convertToolsToResponsesFormat(buildToolsSchema())
+        val maxRounds = 6
+        var anyStreamed = false
+
+        for (round in 1..maxRounds) {
+            checkCancelled(isCancelled)
+            onStatus(if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
+            val body = JSONObject()
+                .put("model", settings.model)
+                .put("instructions", instructions)
+                .put("input", JSONArray(inputItems))
+                .put("tools", tools)
+                .put("store", false)
+                .put("stream", true)
+
+            val result = postResponsesStream(
+                settings = settings,
+                body = body,
+                onDelta = onDelta,
+                onReasoning = { onStatus("正在深度思考...") },
+                isCancelled = isCancelled
+            )
+            if (result.streamedText) anyStreamed = true
+
+            if (result.functionCalls.isEmpty()) {
+                val content = result.content.ifEmpty { "已完成处理。" }
+                return content to anyStreamed
+            }
+
+            if (result.content.isNotEmpty()) {
+                inputItems.add(
+                    JSONObject()
+                        .put("role", "assistant")
+                        .put("content", result.content)
+                )
+            }
+
+            for (fc in result.functionCalls) {
+                checkCancelled(isCancelled)
+                inputItems.add(
+                    JSONObject()
+                        .put("type", "function_call")
+                        .put("call_id", fc.callId)
+                        .put("name", fc.name)
+                        .put("arguments", fc.arguments)
+                )
+                val args = runCatching { JSONObject(fc.arguments) }.getOrDefault(JSONObject())
+                val toolResult = executeTool(fc.name, args, onStatus, onProposal)
+                inputItems.add(
+                    JSONObject()
+                        .put("type", "function_call_output")
+                        .put("call_id", fc.callId)
+                        .put("output", toolResult)
+                )
+            }
+        }
+
+        checkCancelled(isCancelled)
+        onStatus("正在整理最终回复...")
+        val summaryBody = JSONObject()
+            .put("model", settings.model)
+            .put("instructions", instructions)
+            .put("input", JSONArray(inputItems))
+            .put("store", false)
+            .put("stream", true)
+        val summary = postResponsesStream(
+            settings = settings,
+            body = summaryBody,
+            onDelta = onDelta,
+            onReasoning = { onStatus("正在深度思考...") },
+            isCancelled = isCancelled
+        )
+        if (summary.streamedText) anyStreamed = true
+        return summary.content.ifEmpty { "已完成曲库检索与歌单整理。" } to anyStreamed
+    }
+
+    private fun postResponsesStream(
+        settings: AiSettings,
+        body: JSONObject,
+        onDelta: (String) -> Unit,
+        onReasoning: () -> Unit,
+        isCancelled: () -> Boolean
+    ): ResponsesStreamResult {
+        val endpoint = resolveResponsesEndpoint(settings.effectiveBaseUrl())
+        var attempt = 0
+        while (attempt < 2) {
+            checkCancelled(isCancelled)
+            val token = chatGptTokenProvider(attempt > 0)
+            val conn = openConnection(
+                url = endpoint,
+                method = "POST",
+                apiKey = token,
+                accept = "text/event-stream",
+                connectTimeoutMs = 25_000,
+                readTimeoutMs = 180_000
+            )
+            activeConnection.set(conn)
+            try {
+                writeRequestBody(conn, body)
+                val status = conn.responseCode
+                if (status == 401 && attempt == 0) {
+                    readResponseBody(conn, status)
+                    attempt++
+                    continue
+                }
+                if (status !in 200..299) {
+                    val errBody = readResponseBody(conn, status)
+                    val errMsg = extractErrorMessage(errBody).ifBlank { "HTTP $status" }
+                    throw IllegalStateException("ChatGPT Responses 请求失败（$status）：$errMsg")
+                }
+
+                val accumulator = ResponsesSseAccumulator()
+                BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                    while (true) {
+                        checkCancelled(isCancelled)
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
+                        if (trimmed.startsWith("data:")) {
+                            val data = trimmed.removePrefix("data:").trim()
+                            val done = accumulator.acceptDataLine(data, onDelta, onReasoning)
+                            if (done) break
+                        }
+                    }
+                }
+                return accumulator.build()
+            } finally {
+                activeConnection.compareAndSet(conn, null)
+                runCatching { conn.disconnect() }
+            }
+        }
+        throw IllegalStateException("ChatGPT 登录令牌校验失败，请重新点击「使用 ChatGPT 登录」。")
     }
 
     private fun extractErrorMessage(raw: String): String {
