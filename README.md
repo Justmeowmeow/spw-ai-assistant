@@ -20,10 +20,24 @@
 ## 界面预览
 
 ![Aura 欢迎页](docs/images/preview-home.png)
-*欢迎页主视图：左侧栏入口与快捷推荐卡片*
+*欢迎页主视图：快捷推荐卡片、历史会话与新对话入口、底部模型与思考强度切换*
 
-![Aura 对话选歌与推荐歌单](docs/images/preview-chat.png)
-*智能选歌视图：对话选歌、推荐歌单卡片与一键播放*
+![Aura 对话选歌与推荐歌单](docs/images/preview-playlist.png)
+*智能选歌视图：思考过程折叠展示、推荐歌单卡片（立即播放 / 追加队列 / 存为 SPW 歌单）*
+
+<details>
+<summary>更多界面截图（快捷指令、提示词排队、模型与预设管理）</summary>
+
+![Aura 快捷指令面板](docs/images/preview-slash.png)
+*快捷指令面板：输入 `/` 一键呼出常用音乐助手指令，支持键盘上下选择与过滤*
+
+![Aura 提示词排队](docs/images/preview-queue.png)
+*提示词排队：AI 回复期间可继续输入加入待发送队列，结束后自动依次发送*
+
+![Aura 模型与预设管理](docs/images/preview-settings.png)
+*模型与预设管理：多预设与主流服务商切换、ChatGPT 订阅（OAuth）授权与模型拉取*
+
+</details>
 
 ## 内置服务商预设
 
