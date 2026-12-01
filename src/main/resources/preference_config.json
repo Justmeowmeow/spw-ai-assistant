@@ -40,16 +40,17 @@
         },
         {
           "key": "playlist.default_count",
-          "type": "seekbar",
+          "type": "list",
           "title": "默认推荐歌曲数",
-          "default_value": 15.0,
-          "min": 5.0,
-          "max": 50.0
+          "summary": "每次让 Aura 选歌时的默认曲目数量（对话中也可随时临时指定具体首数）",
+          "entries": ["5 首", "10 首", "15 首（默认）", "20 首", "25 首", "30 首", "40 首", "50 首"],
+          "entry_values": ["5", "10", "15", "20", "25", "30", "40", "50"],
+          "default_value": "15"
         },
         {
           "type": "button",
           "title": "检查更新",
-          "summary": "当前版本 1.2.2 · 检查 GitHub Releases 最新版本",
+          "summary": "当前版本 __PLUGIN_VERSION__ · 检查 GitHub Releases 最新版本",
           "arrow_type": "link",
           "on_click": "com.spw.ai.assistant.AiAssistantPlugin.checkForUpdates"
         }

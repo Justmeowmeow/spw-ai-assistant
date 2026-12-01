@@ -45,8 +45,10 @@ import androidx.compose.ui.unit.sp
 internal fun rememberHostNavigator(): Any? {
     val localNav = remember {
         runCatching {
-            val cls = Class.forName("com.xuncorp.voxzen.ui.navigation.AppNavigationKt")
+            val cls = Class.forName(SpwHostSymbols.APP_NAVIGATION_CLASS)
             cls.getMethod("getLocalNavigator").invoke(null) as? CompositionLocal<*>
+        }.onFailure { err ->
+            AuraLog.warnOnce("host-local-navigator", "获取宿主 LocalNavigator 失败", err)
         }.getOrNull()
     } ?: return null
     return localNav.current
@@ -80,7 +82,7 @@ private fun notifyOtherPluginsToLeave(navigator: Any) {
     runCatching {
         val backStack = navigator.javaClass.getMethod("getNavBackStack").invoke(navigator) as? List<*> ?: return
         val current = backStack.lastOrNull() ?: return
-        val routeCls = Class.forName("com.xuncorp.voxzen.ui.navigation.ScreenRoute", false, navigator.javaClass.classLoader)
+        val routeCls = Class.forName(SpwHostSymbols.SCREEN_ROUTE_CLASS, false, navigator.javaClass.classLoader)
         val navigateMethod = navigator.javaClass.getMethod("navigate", routeCls)
         EmbeddedUiHooks.isSelfNavigationDispatching = true
         try {
@@ -96,9 +98,9 @@ internal fun openHostPluginConfigPage(navigator: Any?): Boolean {
     if (navigator == null) return false
     return runCatching {
         val cl = navigator.javaClass.classLoader
-        val modCfgCls = Class.forName("com.xuncorp.voxzen.ui.navigation.ScreenRoute\$ModConfigContent", false, cl)
+        val modCfgCls = Class.forName(SpwHostSymbols.MOD_CONFIG_ROUTE_CLASS, false, cl)
         val route = modCfgCls.getConstructor(String::class.java).newInstance("com.spw.ai.assistant")
-        val routeCls = Class.forName("com.xuncorp.voxzen.ui.navigation.ScreenRoute", false, cl)
+        val routeCls = Class.forName(SpwHostSymbols.SCREEN_ROUTE_CLASS, false, cl)
         navigator.javaClass.getMethod("navigate", routeCls).invoke(navigator, route)
         true
     }.getOrDefault(false)
@@ -208,7 +210,6 @@ fun EmbeddedSidebarEntry(
 
 @Composable
 fun EmbeddedTopBarEntry(
-    selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {

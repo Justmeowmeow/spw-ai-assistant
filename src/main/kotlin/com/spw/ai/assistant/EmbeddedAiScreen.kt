@@ -7,28 +7,31 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Composer
+import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,20 +39,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -63,6 +56,13 @@ fun EmbeddedAiScreen(
     val (hostTopInset, hostTitleBarHeight) = rememberHostScreenHeaderMetrics()
     var inputText by remember { mutableStateOf("") }
     var inputFocused by remember { mutableStateOf(false) }
+    var showModelPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(controller.showSettingsOverlay, controller.isOpen) {
+        if (controller.showSettingsOverlay || !controller.isOpen) {
+            showModelPicker = false
+        }
+    }
 
     val currentHostRoute = rememberCurrentHostRoute()
     var initialRouteOnOpen by remember { mutableStateOf(currentHostRoute) }
@@ -75,11 +75,25 @@ fun EmbeddedAiScreen(
     }
 
     val hasConversation = controller.messages.any { it.role == "user" || it.playlistCard != null || it.role == "error" }
-    val chatScrollState = rememberScrollState()
-    val lastContentLen = controller.messages.lastOrNull()?.content?.length ?: 0
-    LaunchedEffect(controller.messages.size, lastContentLen, chatScrollState.maxValue) {
-        if (hasConversation) {
-            chatScrollState.animateScrollTo(chatScrollState.maxValue)
+    val visibleMessages = controller.messages.filterNot {
+        it.role == "assistant" &&
+            it.playlistCard == null &&
+            it == controller.messages.firstOrNull() &&
+            (it.content.startsWith("你好！我已内嵌") || it.content.startsWith("你好！我是 Aura"))
+    }
+    val showThinkingRow = controller.isBusy && controller.messages.lastOrNull()?.role == "user"
+    val chatListState = rememberLazyListState()
+    val lastContentLen = visibleMessages.lastOrNull()?.content?.length ?: 0
+    val totalItemCount = visibleMessages.size + if (showThinkingRow) 1 else 0
+    LaunchedEffect(totalItemCount, lastContentLen, controller.isBusy) {
+        if (hasConversation && totalItemCount > 0) {
+            val targetIdx = totalItemCount - 1
+            if (controller.isBusy) {
+                // 流式输出期间使用即时 scrollToItem，避免高频重启滚动动画造成抖动
+                chatListState.scrollToItem(targetIdx, scrollOffset = Int.MAX_VALUE / 2)
+            } else {
+                chatListState.animateScrollToItem(targetIdx)
+            }
         }
     }
 
@@ -97,9 +111,12 @@ fun EmbeddedAiScreen(
                     }
                 }
             }
-            .padding(top = hostTopInset, bottom = 96.dp, start = 20.dp, end = 20.dp)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = hostTopInset, bottom = 96.dp, start = 20.dp, end = 20.dp)
+        ) {
             // 极简页面头（复用 SPW 原生 BasicScreenDefaults 顶部安全边距与 56dp DesktopTitleBar 高度）
             Row(
                 modifier = Modifier
@@ -158,33 +175,27 @@ fun EmbeddedAiScreen(
                     .background(palette.cardBg)
                     .border(1.dp, palette.border, RoundedCornerShape(14.dp))
             ) {
-                if (!hasConversation) {
-                    WelcomeEmptyState(
-                        palette = palette,
-                        trackCount = controller.cachedTrackCount,
-                        hasPermission = controller.hasLibraryPermission,
-                        onSelectPrompt = { prompt -> controller.sendMessage(prompt) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(chatScrollState)
-                            .padding(horizontal = 22.dp, vertical = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        controller.messages
-                            .filterNot {
-                                it.role == "assistant" &&
-                                    it.playlistCard == null &&
-                                    it == controller.messages.firstOrNull() &&
-                                    (it.content.startsWith("你好！我已内嵌") || it.content.startsWith("你好！我是 Aura"))
-                            }
-                            .forEach { msg ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    if (!hasConversation) {
+                        WelcomeEmptyState(
+                            palette = palette,
+                            trackCount = controller.cachedTrackCount,
+                            hasPermission = controller.hasLibraryPermission,
+                            onSelectPrompt = { prompt -> controller.sendMessage(prompt) },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        CompatLazyColumn(
+                            state = chatListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(visibleMessages, key = { it.id }) { msg ->
                                 ChatBubble(
                                     msg = msg,
                                     palette = palette,
@@ -192,25 +203,60 @@ fun EmbeddedAiScreen(
                                 )
                             }
 
-                        if (controller.isBusy && controller.messages.lastOrNull()?.role == "user") {
-                            ThinkingIndicatorRow(statusText = controller.statusText, palette = palette)
+                            if (showThinkingRow) {
+                                item(key = "thinking-indicator") {
+                                    ThinkingIndicatorRow(statusText = controller.statusText, palette = palette)
+                                }
+                            }
                         }
                     }
-                }
 
-                // 细分隔线
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(palette.borderSubtle)
-                )
+                    if (showModelPicker) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { showModelPicker = false }
+                                )
+                        )
+                    }
+
+                    val configuredPresets = controller.configuredPresets()
+                    val activePreset = controller.activePreset()
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showModelPicker && configuredPresets.isNotEmpty(),
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(90)),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 16.dp, bottom = 6.dp)
+                    ) {
+                        ModelPickerMenu(
+                            presets = configuredPresets,
+                            activePresetId = activePreset.id,
+                            palette = palette,
+                            onSelect = { preset ->
+                                controller.selectPreset(preset.id)
+                                showModelPicker = false
+                            },
+                            onManageModels = {
+                                showModelPicker = false
+                                controller.openSettingsOverlay()
+                            }
+                        )
+                    }
+                }
 
                 ChatInputArea(
                     controller = controller,
                     palette = palette,
                     inputText = inputText,
                     inputFocused = inputFocused,
+                    modelPickerExpanded = showModelPicker,
+                    onToggleModelPicker = { showModelPicker = !showModelPicker },
+                    onDismissModelPicker = { showModelPicker = false },
                     onInputChange = { inputText = it },
                     onFocusChange = { inputFocused = it }
                 )
@@ -231,144 +277,51 @@ fun EmbeddedAiScreen(
     }
 }
 
+/**
+ * 兼容 SPW 1.19.3.0 的 LazyColumn 桥接：
+ * Compose 1.12 的 `LazyColumn` 新增了 `LazyLayoutCacheWindow` 参数，而 SPW 1.19.3.0 运行时提供的是无该参数的 12 参重载。
+ * 通过直接调用宿主 `LazyDslKt.LazyColumn` 12 参重载确保 0 ABI 缺失。
+ */
+@OptIn(InternalComposeApi::class)
 @Composable
-private fun ChatInputArea(
-    controller: EmbeddedUiController,
-    palette: SpwPalette,
-    inputText: String,
-    inputFocused: Boolean,
-    onInputChange: (String) -> Unit,
-    onFocusChange: (Boolean) -> Unit
+private fun CompatLazyColumn(
+    modifier: Modifier = Modifier,
+    state: LazyListState = rememberLazyListState(),
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    content: LazyListScope.() -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-    ) {
-        val statusColor = when (controller.statusTone) {
-            StatusTone.NORMAL -> palette.textSecondary
-            StatusTone.SUCCESS -> palette.success
-            StatusTone.WARN -> palette.warn
-            StatusTone.ERROR -> palette.error
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BasicText(
-                text = controller.statusText,
-                style = TextStyle(fontFamily = palette.fontFamily, color = statusColor, fontSize = 11.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(12.dp))
-            BasicText(
-                text = "Enter 发送 · Shift+Enter 换行",
-                style = TextStyle(fontFamily = palette.fontFamily, color = palette.textMuted, fontSize = 11.sp),
-                maxLines = 1
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-
-        val inputBorderColor = if (inputFocused) palette.accentBorder else palette.border
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp, max = 128.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.inputBg)
-                .border(1.dp, inputBorderColor, RoundedCornerShape(12.dp))
-                .padding(start = 14.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 34.dp, max = 112.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (inputText.isEmpty()) {
-                    BasicText(
-                        text = "问问 Aura 你的听歌品味，或让它从曲库挑歌直接生成临时歌单播放...",
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = palette.textMuted,
-                            fontSize = 13.sp
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = inputText,
-                    onValueChange = { if (!controller.isBusy) onInputChange(it) },
-                    textStyle = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp
-                    ),
-                    cursorBrush = SolidColor(palette.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { onFocusChange(it.isFocused) }
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown &&
-                                (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
-                                !event.isShiftPressed
-                            ) {
-                                if (!controller.isBusy && inputText.isNotBlank()) {
-                                    val toSend = inputText
-                                    onInputChange("")
-                                    controller.sendMessage(toSend)
-                                }
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                )
-            }
-
-            val canSend = !controller.isBusy && inputText.isNotBlank()
-            val btnInteraction = remember { MutableInteractionSource() }
-            val btnHovered by btnInteraction.collectIsHoveredAsState()
-            val btnBg = when {
-                controller.isBusy -> palette.error
-                canSend && btnHovered -> palette.accent.copy(alpha = 0.88f)
-                canSend -> palette.accent
-                else -> palette.accent.copy(alpha = 0.35f)
-            }
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(btnBg)
-                    .hoverable(interactionSource = btnInteraction)
-                    .clickable {
-                        if (controller.isBusy) {
-                            controller.stopCurrentRequest()
-                        } else if (inputText.isNotBlank()) {
-                            val toSend = inputText
-                            onInputChange("")
-                            controller.sendMessage(toSend)
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                if (controller.isBusy) {
-                    StopSquareIcon(color = Color.White, size = 12.dp)
-                } else {
-                    SendArrowIcon(color = Color.White, size = 16.dp)
-                }
-            }
-        }
+    val method = remember {
+        Class.forName(SpwHostSymbols.LAZY_DSL_CLASS).getMethod(
+            "LazyColumn",
+            Modifier::class.java,
+            LazyListState::class.java,
+            PaddingValues::class.java,
+            Boolean::class.javaPrimitiveType,
+            Arrangement.Vertical::class.java,
+            Alignment.Horizontal::class.java,
+            FlingBehavior::class.java,
+            Boolean::class.javaPrimitiveType,
+            Function1::class.java,
+            Composer::class.java,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType
+        )
     }
+    // defaultMask = 64（第 6 位：仅 flingBehavior 使用 Compose 默认值）
+    method.invoke(
+        null,
+        modifier,
+        state,
+        contentPadding,
+        false,
+        verticalArrangement,
+        Alignment.Start,
+        null,
+        true,
+        content,
+        currentComposer,
+        0,
+        64
+    )
 }

@@ -12,9 +12,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.Composer
+import androidx.compose.runtime.InternalComposeApi
+import androidx.compose.runtime.currentComposer
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.atomic.AtomicBoolean
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi
 import com.xuncorp.spw.workshop.api.WorkshopApi
@@ -33,6 +42,7 @@ class EmbeddedUiHooks(
     private val controller: EmbeddedUiController
 ) {
     private val handles = mutableListOf<HookHandle>()
+    private val hostContentHideHookAttempted = AtomicBoolean(false)
 
     @Volatile
     var isEmbeddedActive: Boolean = false
@@ -48,13 +58,16 @@ class EmbeddedUiHooks(
 
     fun install() {
         if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) {
-            println("[SPW-AI] 未授予 CLASS_TRANSFORM 权限，内嵌原生 UI 未启用。")
+            AuraLog.warn("未授予 CLASS_TRANSFORM 权限，内嵌原生 UI 未启用。")
             return
         }
 
         val registrar = WorkshopApi.hookRegistrar
 
         // 1. 主内容区叠加层 Hook：
+        // 注意：不在 start() 中同步 replaceComposable(AppNavigationKt)，避免在 SPW 权限弹窗（EnableModSheet）
+        // 仍挂在 NavBackStack 上时热重转换 AppNavigationKt 导致权限弹窗重弹两次；
+        // 透明隐藏 Hook 将在用户首次点击 Aura 入口时通过 ensureHostContentHideHookInstalled() 延迟安装。
         // 挂在 AppNavigation 之后，priority = 100（高于默认 50，因此在 Compose Box 中先绘制、位于默认优先级插件之下，
         // 不会盖住不发 Navigator 通知的第三方插件页面）
         val appNavResult = runCatching {
@@ -77,13 +90,6 @@ class EmbeddedUiHooks(
                         controller = controller,
                         startInsetDp = 0f
                     )
-                }
-                AnimatedVisibility(
-                    visible = controller.showSettingsOverlay && !controller.isOpen,
-                    enter = fadeIn(tween(160)),
-                    exit = fadeOut(tween(130))
-                ) {
-                    EmbeddedStandaloneSettingsOverlay(controller = controller)
                 }
             }
         }
@@ -120,20 +126,13 @@ class EmbeddedUiHooks(
                             startInsetDp = startInsetDp
                         )
                     }
-                    AnimatedVisibility(
-                        visible = controller.showSettingsOverlay && !controller.isOpen,
-                        enter = fadeIn(tween(160)),
-                        exit = fadeOut(tween(130))
-                    ) {
-                        EmbeddedStandaloneSettingsOverlay(controller = controller)
-                    }
                 }
             }
             surfaceContentResult.onSuccess { handle ->
                 handles.add(handle)
                 isEmbeddedActive = true
             }.onFailure { err ->
-                println("[SPW-AI] 主内容区 Hook 安装失败：${err.message}")
+                AuraLog.warn("主内容区 Hook 安装失败", err)
                 return
             }
         }
@@ -150,7 +149,10 @@ class EmbeddedUiHooks(
                     if (controller.showSidebarEntry) {
                         EmbeddedSidebarEntry(
                             selected = controller.isOpen,
-                            onClick = { controller.open() },
+                            onClick = {
+                                ensureHostContentHideHookInstalled()
+                                controller.open()
+                            },
                             onHostRouteChanged = { controller.close() }
                         )
                     }
@@ -161,9 +163,9 @@ class EmbeddedUiHooks(
         if (sidebarLazyResult.isSuccess) {
             handles.add(sidebarLazyResult.getOrThrow())
             sidebarHookInstalled = true
-            println("[SPW-AI] 左侧边栏 LazyColumn 入口 Hook 安装成功。")
+            AuraLog.info("左侧边栏 LazyColumn 入口 Hook 安装成功。")
         } else {
-            println("[SPW-AI] 侧边栏 LazyColumn appendContent 不可用（${sidebarLazyResult.exceptionOrNull()?.message}），尝试回退到 Sidebar afterComposable...")
+            AuraLog.warn("侧边栏 LazyColumn appendContent 不可用，尝试回退到 Sidebar afterComposable", sidebarLazyResult.exceptionOrNull())
             val sidebarFallbackResult = runCatching {
                 registrar.afterComposable(
                     className = SIDEBAR_CLASS,
@@ -179,7 +181,10 @@ class EmbeddedUiHooks(
                         ) {
                             EmbeddedSidebarEntry(
                                 selected = controller.isOpen,
-                                onClick = { controller.open() },
+                                onClick = {
+                                    ensureHostContentHideHookInstalled()
+                                    controller.open()
+                                },
                                 onHostRouteChanged = { controller.close() }
                             )
                         }
@@ -189,9 +194,9 @@ class EmbeddedUiHooks(
             sidebarFallbackResult.onSuccess { handle ->
                 handles.add(handle)
                 sidebarHookInstalled = true
-                println("[SPW-AI] 左侧边栏回退入口 Hook 安装成功。")
+                AuraLog.info("左侧边栏回退入口 Hook 安装成功。")
             }.onFailure { err ->
-                println("[SPW-AI] 左侧边栏入口 Hook 安装失败：${err.message}")
+                AuraLog.warn("左侧边栏入口 Hook 安装失败", err)
             }
         }
 
@@ -205,26 +210,25 @@ class EmbeddedUiHooks(
             ) {
                 if (!controller.showSidebarEntry) {
                     EmbeddedTopBarEntry(
-                        selected = controller.isOpen,
-                        onClick = { controller.open() }
+                        onClick = {
+                            ensureHostContentHideHookInstalled()
+                            controller.open()
+                        }
                     )
                 }
             }
         }.onSuccess { handle ->
             handles.add(handle)
             topBarHookInstalled = true
-            println("[SPW-AI] 顶部标题栏图标入口 Hook 安装成功。")
+            AuraLog.info("顶部标题栏图标入口 Hook 安装成功。")
         }.onFailure { err ->
-            println("[SPW-AI] 顶部标题栏图标入口 Hook 安装失败：${err.message}")
+            AuraLog.warn("顶部标题栏图标入口 Hook 安装失败", err)
         }
 
         // 3. 监听 Navigator.navigate / replace / back / forward（优先级 200，高于第三方插件如 SPW-Listen-Stats 的 100）：
-        // 这样无论在左侧栏模式还是顶部图标模式，点击「统计」等通过同路由 navigate 发起退出协商的第三方插件、
-        // 或点击返回/前进/任意原生菜单时，我们都会在对方提前返回前先收到通知并关闭 AI 页面；
-        // 同时跳过我们自己打开时发出的同路由协商调用（isSelfNavigationDispatching）。
         listOf(
-            "navigate" to listOf("com.xuncorp.voxzen.ui.navigation.ScreenRoute"),
-            "replace" to listOf("com.xuncorp.voxzen.ui.navigation.ScreenRoute"),
+            "navigate" to listOf(SpwHostSymbols.SCREEN_ROUTE_CLASS),
+            "replace" to listOf(SpwHostSymbols.SCREEN_ROUTE_CLASS),
             "back" to emptyList(),
             "forward" to emptyList()
         ).forEach { (navMethod, paramTypes) ->
@@ -236,14 +240,14 @@ class EmbeddedUiHooks(
                     priority = 200
                 ) {
                     before {
-                        if (!isSelfNavigationDispatching && controller.isOpen) {
+                        if (!isSelfNavigationDispatching && (controller.isOpen || controller.showSettingsOverlay)) {
                             controller.close()
                         }
                     }
                 }
             }.onSuccess { handles.add(it) }
                 .onFailure { err ->
-                    println("[SPW-AI] Navigator.$navMethod Hook 失败：${err.message}")
+                    AuraLog.warn("Navigator.$navMethod Hook 失败", err)
                 }
         }
 
@@ -268,6 +272,7 @@ class EmbeddedUiHooks(
                 }
             }
         }.onSuccess { handles.add(it) }
+            .onFailure { err -> AuraLog.warn("SidebarItemStyle 背景 Hook 失败", err) }
 
         runCatching {
             registrar.hookMethod(
@@ -283,6 +288,7 @@ class EmbeddedUiHooks(
                 }
             }
         }.onSuccess { handles.add(it) }
+            .onFailure { err -> AuraLog.warn("SidebarItemStyle 文字色 Hook 失败", err) }
 
         runCatching {
             registrar.hookMethod(
@@ -298,6 +304,7 @@ class EmbeddedUiHooks(
                 }
             }
         }.onSuccess { handles.add(it) }
+            .onFailure { err -> AuraLog.warn("SidebarItemStyle 字体样式 Hook 失败", err) }
 
         runCatching {
             registrar.hookMethod(
@@ -313,14 +320,57 @@ class EmbeddedUiHooks(
                 }
             }
         }.onSuccess { handles.add(it) }
+            .onFailure { err -> AuraLog.warn("SidebarItemStyle 蓝条指示器 Hook 失败", err) }
+    }
+
+    @OptIn(InternalComposeApi::class)
+    fun ensureHostContentHideHookInstalled() {
+        if (!isEmbeddedActive || !hostContentHideHookAttempted.compareAndSet(false, true)) return
+        if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) return
+
+        runCatching {
+            val sharedLayoutMethod = Class.forName(SpwHostSymbols.SHARED_TRANSITION_SCOPE_CLASS).getMethod(
+                SpwHostSymbols.SHARED_TRANSITION_LAYOUT_METHOD,
+                Modifier::class.java,
+                Function3::class.java,
+                Composer::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            )
+            WorkshopApi.hookRegistrar.replaceComposable(
+                className = SpwHostSymbols.SHARED_TRANSITION_SCOPE_CLASS,
+                methodName = SpwHostSymbols.SHARED_TRANSITION_LAYOUT_METHOD,
+                inClass = APP_NAVIGATION_CLASS,
+                parameterTypes = listOf(
+                    "androidx.compose.ui.Modifier",
+                    "kotlin.jvm.functions.Function3"
+                )
+            ) { call ->
+                val origModifier = (call.getArgument(0) as? Modifier) ?: Modifier.fillMaxSize()
+                val origContent = call.getArgument(1)
+                val effectiveModifier = if (controller.isOpen) origModifier.alpha(0f) else origModifier
+                sharedLayoutMethod.invoke(null, effectiveModifier, origContent, currentComposer, 0, 0)
+            }
+        }.onSuccess { handle ->
+            synchronized(handles) { handles.add(handle) }
+            Snapshot.withMutableSnapshot { isHostContentHiddenHookActive = true }
+            AuraLog.info("主路由透明隐藏 Hook 延迟安装成功（已启用 8 种原生窗口材质透出）。")
+        }.onFailure { err ->
+            Snapshot.withMutableSnapshot { isHostContentHiddenHookActive = false }
+            AuraLog.warn("主路由透明隐藏 Hook 安装失败，回退至不透明画布模式", err)
+        }
     }
 
     fun uninstall() {
         isEmbeddedActive = false
         sidebarHookInstalled = false
         topBarHookInstalled = false
-        handles.forEach { runCatching { it.unhook() } }
-        handles.clear()
+        hostContentHideHookAttempted.set(false)
+        Snapshot.withMutableSnapshot { isHostContentHiddenHookActive = false }
+        synchronized(handles) {
+            handles.forEach { runCatching { it.unhook() } }
+            handles.clear()
+        }
     }
 
     companion object {
@@ -330,26 +380,25 @@ class EmbeddedUiHooks(
         @Volatile
         internal var bypassSidebarStyleMask: Boolean = false
 
-        // SPW 1.19.3.0 Hook 目标签名
-        private const val APP_NAVIGATION_CLASS = "com.xuncorp.voxzen.ui.navigation.AppNavigationKt"
-        private const val APP_NAVIGATION_METHOD = "AppNavigation"
-        private const val NAVIGATOR_CLASS = "com.xuncorp.voxzen.ui.navigation.Navigator"
-        private const val LAZY_DSL_CLASS = "androidx.compose.foundation.lazy.LazyDslKt"
+        internal var isHostContentHiddenHookActive: Boolean by mutableStateOf(false)
 
-        // 混淆后的宿主类（SPW 1.19.3.0）
-        private const val MAIN_SURFACE_CLASS = "androidx.compose.ui.\u0525"
-        private const val NAV_CONTENT_SINGLETON_CLASS = "androidx.compose.ui.\u024E"
-        private const val SIDEBAR_CLASS = "androidx.compose.ui.\u0B1A"
-        private const val SIDEBAR_METHOD = "\u037F"
-        private const val NAV_CONTENT_CLASS = "androidx.compose.ui.\u092C"
-        private const val NAV_CONTENT_METHOD = "\u037F"
-        private const val SIDEBAR_ITEM_STYLE_CLASS = "androidx.compose.ui.\u098C"
-        private const val SIDEBAR_STYLE_BG_METHOD = "\u037F"
-        private const val SIDEBAR_STYLE_TEXT_COLOR_METHOD = "\u037F"
-        private const val SIDEBAR_STYLE_TEXT_STYLE_METHOD = "\u0528"
-        private const val SIDEBAR_STYLE_INDICATOR_METHOD = "\u052A"
-        private const val CAPTION_BUTTONS_CLASS = "androidx.compose.ui.\u0A88"
-        private const val DEBUG_CAPTION_BUTTON_CLASS = "androidx.compose.ui.\u0755"
-        private const val DEBUG_CAPTION_BUTTON_METHOD = "\u037F"
+        private const val APP_NAVIGATION_CLASS = SpwHostSymbols.APP_NAVIGATION_CLASS
+        private const val APP_NAVIGATION_METHOD = SpwHostSymbols.APP_NAVIGATION_METHOD
+        private const val NAVIGATOR_CLASS = SpwHostSymbols.NAVIGATOR_CLASS
+        private const val LAZY_DSL_CLASS = SpwHostSymbols.LAZY_DSL_CLASS
+        private const val MAIN_SURFACE_CLASS = SpwHostSymbols.MAIN_SURFACE_CLASS
+        private const val NAV_CONTENT_SINGLETON_CLASS = SpwHostSymbols.NAV_CONTENT_SINGLETON_CLASS
+        private const val SIDEBAR_CLASS = SpwHostSymbols.SIDEBAR_CLASS
+        private const val SIDEBAR_METHOD = SpwHostSymbols.SIDEBAR_METHOD
+        private const val NAV_CONTENT_CLASS = SpwHostSymbols.NAV_CONTENT_CLASS
+        private const val NAV_CONTENT_METHOD = SpwHostSymbols.NAV_CONTENT_METHOD
+        private const val SIDEBAR_ITEM_STYLE_CLASS = SpwHostSymbols.SIDEBAR_ITEM_STYLE_CLASS
+        private const val SIDEBAR_STYLE_BG_METHOD = SpwHostSymbols.SIDEBAR_STYLE_BG_METHOD
+        private const val SIDEBAR_STYLE_TEXT_COLOR_METHOD = SpwHostSymbols.SIDEBAR_STYLE_TEXT_COLOR_METHOD
+        private const val SIDEBAR_STYLE_TEXT_STYLE_METHOD = SpwHostSymbols.SIDEBAR_STYLE_TEXT_STYLE_METHOD
+        private const val SIDEBAR_STYLE_INDICATOR_METHOD = SpwHostSymbols.SIDEBAR_STYLE_INDICATOR_METHOD
+        private const val CAPTION_BUTTONS_CLASS = SpwHostSymbols.CAPTION_BUTTONS_CLASS
+        private const val DEBUG_CAPTION_BUTTON_CLASS = SpwHostSymbols.DEBUG_CAPTION_BUTTON_CLASS
+        private const val DEBUG_CAPTION_BUTTON_METHOD = SpwHostSymbols.DEBUG_CAPTION_BUTTON_METHOD
     }
 }

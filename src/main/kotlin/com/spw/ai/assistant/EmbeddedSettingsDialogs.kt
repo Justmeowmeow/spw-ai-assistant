@@ -108,7 +108,7 @@ internal fun ModelPickerSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(palette.cardBg)
+                .background(palette.popupBg)
                 .border(1.dp, palette.border, RoundedCornerShape(12.dp))
                 .padding(vertical = 6.dp, horizontal = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -373,7 +373,7 @@ internal fun UnsavedChangesConfirmDialog(
             modifier = Modifier
                 .width(380.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(palette.cardBg)
+                .background(palette.popupBg)
                 .border(1.dp, palette.border, RoundedCornerShape(14.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },

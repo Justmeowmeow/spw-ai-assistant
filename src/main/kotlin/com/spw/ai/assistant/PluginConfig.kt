@@ -6,6 +6,7 @@ import com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.config.ConfigHelper
 import java.net.URI
+import kotlin.math.roundToInt
 
 enum class ApiProvider(
     val id: String,
@@ -43,6 +44,12 @@ enum class ApiProvider(
     }
 }
 
+data class HostPreferences(
+    val defaultPlaylistCount: Int = PluginConfig.DEFAULT_COUNT,
+    val showSidebarEntry: Boolean = true,
+    val autoSwitchToListLoop: Boolean = true
+)
+
 data class AiSettings(
     val providerId: String = ApiProvider.DEEPSEEK.id,
     val baseUrl: String,
@@ -74,12 +81,15 @@ data class AiSettings(
 }
 
 object PluginConfig {
-    private const val KEY_PROVIDER = "api.provider"
-    private const val KEY_BASE_URL = "api.base_url"
-    private const val KEY_API_KEY = "api.key"
-    private const val KEY_MODEL = "api.model"
-    private const val KEY_SYSTEM_PROMPT = "api.system_prompt"
-    private const val KEY_DEFAULT_COUNT = "playlist.default_count"
+    // 旧版（v1.0.x）遗留 API 键，仅首次未生成 presets.json 时用于单向迁移种子
+    private const val LEGACY_KEY_PROVIDER = "api.provider"
+    private const val LEGACY_KEY_BASE_URL = "api.base_url"
+    private const val LEGACY_KEY_API_KEY = "api.key"
+    private const val LEGACY_KEY_MODEL = "api.model"
+    private const val LEGACY_KEY_SYSTEM_PROMPT = "api.system_prompt"
+
+    // 当前由 SPW 宿主偏好页（preference_config.json）管理的 3 个偏好键
+    const val KEY_DEFAULT_COUNT = "playlist.default_count"
     const val KEY_SHOW_SIDEBAR_ENTRY = "ui.show_sidebar_entry"
     const val KEY_AUTO_LIST_LOOP = "playback.auto_list_loop"
 
@@ -92,14 +102,6 @@ object PluginConfig {
 
     fun clearCache() {
         configHelper = null
-    }
-
-    fun isSidebarEntryEnabled(): Boolean {
-        return runCatching {
-            val h = helper()
-            h.reload()
-            h.get(KEY_SHOW_SIDEBAR_ENTRY, true)
-        }.getOrDefault(true)
     }
 
     private fun helper(): ConfigHelper {
@@ -118,18 +120,51 @@ object PluginConfig {
         return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0"
     }
 
-    fun load(): AiSettings {
+    internal fun parsePlaylistCount(raw: Any?): Int {
+        val parsed = when (raw) {
+            is Int -> raw
+            is Number -> raw.toDouble().roundToInt()
+            is String -> raw.trim().let { s -> s.toIntOrNull() ?: s.toDoubleOrNull()?.roundToInt() }
+            else -> null
+        }
+        return (parsed ?: DEFAULT_COUNT).coerceIn(5, 50)
+    }
+
+    fun readHostPreferences(h: ConfigHelper): HostPreferences {
+        // 新版使用 list 控件存字符串整数，兼容旧版 seekbar 遗留的浮点数值
+        val strVal = runCatching { h.get(KEY_DEFAULT_COUNT, "") }.getOrDefault("").trim()
+        val count = if (strVal.isNotEmpty()) {
+            parsePlaylistCount(strVal)
+        } else {
+            val numVal: Any = runCatching { h.get(KEY_DEFAULT_COUNT, DEFAULT_COUNT.toDouble()) }
+                .getOrDefault(DEFAULT_COUNT.toDouble())
+            parsePlaylistCount(numVal)
+        }
+        val showSidebar = runCatching { h.get(KEY_SHOW_SIDEBAR_ENTRY, true) }.getOrDefault(true)
+        val autoListLoop = runCatching { h.get(KEY_AUTO_LIST_LOOP, true) }.getOrDefault(true)
+        return HostPreferences(
+            defaultPlaylistCount = count,
+            showSidebarEntry = showSidebar,
+            autoSwitchToListLoop = autoListLoop
+        )
+    }
+
+    fun loadHostPreferences(): HostPreferences {
         val h = helper()
         runCatching { h.reload() }
-        val rawCount: Any = runCatching { h.get(KEY_DEFAULT_COUNT, DEFAULT_COUNT.toDouble()) }
-            .getOrDefault(DEFAULT_COUNT.toDouble())
-        val count = when (rawCount) {
-            is Number -> rawCount.toInt().coerceIn(5, 50)
-            is String -> rawCount.toDoubleOrNull()?.toInt()?.coerceIn(5, 50) ?: DEFAULT_COUNT
-            else -> DEFAULT_COUNT
-        }
-        val rawBaseUrl = h.get(KEY_BASE_URL, "").trim()
-        val rawProvider = h.get(KEY_PROVIDER, "").trim()
+        return readHostPreferences(h)
+    }
+
+    /**
+     * 仅在 `~/.spw-ai-assistant/presets.json` 尚不存在时调用，
+     * 读取旧版 SPW `config.json` 中可能遗留的 API 字段作为初始默认预设种子。
+     */
+    fun loadLegacySeed(): AiSettings {
+        val h = helper()
+        runCatching { h.reload() }
+        val prefs = readHostPreferences(h)
+        val rawBaseUrl = h.get(LEGACY_KEY_BASE_URL, "").trim()
+        val rawProvider = h.get(LEGACY_KEY_PROVIDER, "").trim()
         val provider = ApiProvider.fromId(rawProvider)
             ?: if (rawBaseUrl.isNotEmpty()) ApiProvider.inferFromBaseUrl(rawBaseUrl) else ApiProvider.DEEPSEEK
         val resolvedBaseUrl = if (provider != ApiProvider.CUSTOM) {
@@ -137,52 +172,16 @@ object PluginConfig {
         } else {
             rawBaseUrl.ifEmpty { DEFAULT_BASE_URL }
         }
-        val resolvedModel = h.get(KEY_MODEL, "").trim().ifEmpty { provider.defaultModel }
-        val showSidebar = runCatching { h.get(KEY_SHOW_SIDEBAR_ENTRY, true) }.getOrDefault(true)
-        val autoListLoop = runCatching { h.get(KEY_AUTO_LIST_LOOP, true) }.getOrDefault(true)
-
+        val resolvedModel = h.get(LEGACY_KEY_MODEL, "").trim().ifEmpty { provider.defaultModel }
         return AiSettings(
             providerId = provider.id,
             baseUrl = resolvedBaseUrl,
-            apiKey = h.get(KEY_API_KEY, "").trim(),
+            apiKey = h.get(LEGACY_KEY_API_KEY, "").trim(),
             model = resolvedModel,
-            systemPrompt = h.get(KEY_SYSTEM_PROMPT, "").trim(),
-            defaultPlaylistCount = count,
-            showSidebarEntry = showSidebar,
-            autoSwitchToListLoop = autoListLoop
+            systemPrompt = h.get(LEGACY_KEY_SYSTEM_PROMPT, "").trim(),
+            defaultPlaylistCount = prefs.defaultPlaylistCount,
+            showSidebarEntry = prefs.showSidebarEntry,
+            autoSwitchToListLoop = prefs.autoSwitchToListLoop
         )
-    }
-
-    fun save(settings: AiSettings): Boolean {
-        val h = helper()
-        val p = settings.provider
-        h.set(KEY_PROVIDER, p.id)
-        h.set(KEY_BASE_URL, settings.effectiveBaseUrl())
-        h.set(KEY_API_KEY, settings.apiKey.trim())
-        h.set(KEY_MODEL, settings.model.trim().ifEmpty { p.defaultModel })
-        h.set(KEY_SYSTEM_PROMPT, settings.systemPrompt.trim())
-        h.set(KEY_DEFAULT_COUNT, settings.defaultPlaylistCount.toDouble())
-        h.set(KEY_SHOW_SIDEBAR_ENTRY, settings.showSidebarEntry)
-        h.set(KEY_AUTO_LIST_LOOP, settings.autoSwitchToListLoop)
-        return h.save()
-    }
-
-    fun updateModel(model: String): Boolean {
-        val current = load()
-        return save(current.copy(model = model.trim()))
-    }
-
-    fun applyPreset(preset: ApiPreset): AiSettings {
-        val current = load()
-        val p = ApiProvider.fromId(preset.providerId) ?: ApiProvider.inferFromBaseUrl(preset.baseUrl)
-        val updated = current.copy(
-            providerId = p.id,
-            baseUrl = if (p != ApiProvider.CUSTOM) p.defaultBaseUrl else preset.baseUrl.trim().ifEmpty { DEFAULT_BASE_URL },
-            apiKey = preset.apiKey.trim(),
-            model = preset.model.trim().ifEmpty { p.defaultModel },
-            systemPrompt = preset.systemPrompt.trim()
-        )
-        save(updated)
-        return updated
     }
 }

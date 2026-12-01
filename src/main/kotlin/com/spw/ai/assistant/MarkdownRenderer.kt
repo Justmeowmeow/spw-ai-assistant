@@ -39,7 +39,7 @@ internal fun MarkdownContent(
     modifier: Modifier = Modifier
 ) {
     val blocks = remember(raw) { parseMarkdownBlocks(raw) }
-    val codeBg = if (palette.isDark) Color(0xFF282E3D) else Color(0xFFEEF1F6)
+    val codeBg = if (palette.isDark) Color(0x1EFFFFFF) else Color(0x10000000)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -181,7 +181,7 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
 
     fun flushText() {
         if (textBuf.isNotEmpty()) {
-            val joined = textBuf.joinToString("\n").trimEnd('\n')
+            val joined = textBuf.joinToString("\n").trim('\n')
             if (joined.isNotBlank()) {
                 blocks.add(MarkdownBlock.TextBlock(joined))
             }
@@ -240,7 +240,7 @@ private fun splitTableRow(trimmed: String): List<String> {
 internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): AnnotatedString =
     buildAnnotatedString {
         val lines = raw.replace("\r\n", "\n").split("\n")
-        val codeBg = if (palette.isDark) Color(0xFF282E3D) else Color(0xFFEEF1F6)
+        val codeBg = if (palette.isDark) Color(0x1EFFFFFF) else Color(0x10000000)
         var inCodeBlock = false
 
         lines.forEachIndexed { lineIdx, rawLine ->

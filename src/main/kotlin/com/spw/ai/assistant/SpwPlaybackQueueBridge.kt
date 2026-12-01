@@ -11,13 +11,6 @@ data class SavedPlaylistTrack(
     val path: String,
     val isFavorite: Boolean = false
 ) {
-    fun toDisplayLine(order: Int): String {
-        val t = title.ifBlank { "未知标题" }
-        val a = artist.ifBlank { "未知歌手" }
-        val fav = if (isFavorite) " ★" else ""
-        return "$order. $t - $a$fav"
-    }
-
     companion object {
         fun fromMediaItem(item: MediaItem): SavedPlaylistTrack = SavedPlaylistTrack(
             id = item.id,
@@ -48,10 +41,6 @@ data class QueuePlayOutcome(
  * - com.xuncorp.voxzen.service.PlaybackController.INSTANCE.play()
  */
 object SpwPlaybackQueueBridge {
-    private const val PISCES_MEDIA_ITEM_CLASS = "com.xuncorp.pisces.PiscesMediaItem"
-    private const val PLAYBACK_CONTROLLER_CLASS = "com.xuncorp.voxzen.service.PlaybackController"
-    private const val PLAYBACK_MODE_CLASS = "com.xuncorp.spc.core.queue.PlaybackQueue\$Mode"
-
     fun playTracks(
         tracks: List<SavedPlaylistTrack>,
         startIndex: Int = 0,
@@ -59,7 +48,7 @@ object SpwPlaybackQueueBridge {
     ): Result<QueuePlayOutcome> = runCatching {
         require(tracks.isNotEmpty()) { "歌单为空，无法播放。" }
 
-        val piscesCls = Class.forName(PISCES_MEDIA_ITEM_CLASS)
+        val piscesCls = Class.forName(SpwHostSymbols.PISCES_MEDIA_ITEM_CLASS)
         val ctor = piscesCls.getConstructor(
             String::class.java,
             String::class.java,
@@ -80,7 +69,7 @@ object SpwPlaybackQueueBridge {
             )
         }
 
-        val controllerCls = Class.forName(PLAYBACK_CONTROLLER_CLASS)
+        val controllerCls = Class.forName(SpwHostSymbols.PLAYBACK_CONTROLLER_CLASS)
         val instance = controllerCls.getField("INSTANCE").get(null)
             ?: error("无法获取 PlaybackController.INSTANCE")
 
@@ -123,8 +112,8 @@ object SpwPlaybackQueueBridge {
 
     private fun ensureCirclePlaybackMode(controllerCls: Class<*>, controllerInstance: Any): String? {
         return runCatching {
-            val modeCls = Class.forName(PLAYBACK_MODE_CLASS)
-            val stateFlowCls = Class.forName("kotlinx.coroutines.flow.StateFlow")
+            val modeCls = Class.forName(SpwHostSymbols.PLAYBACK_MODE_CLASS)
+            val stateFlowCls = Class.forName(SpwHostSymbols.STATE_FLOW_CLASS)
             val stateFlow = controllerCls.getMethod("getPlaybackQueueState").invoke(controllerInstance)
                 ?: return null
             // 必须通过公开接口 kotlinx.coroutines.flow.StateFlow 调用 getValue()，避免 ReadonlyStateFlow 非公开类导致 IllegalAccessException
@@ -147,7 +136,7 @@ object SpwPlaybackQueueBridge {
 
             modeDisplayName(currentMode.name)
         }.onFailure { err ->
-            println("[SPW-AI] 自动切换列表循环失败：${err.javaClass.simpleName}: ${err.message}")
+            AuraLog.warn("自动切换列表循环失败", err)
         }.getOrNull()
     }
 

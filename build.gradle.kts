@@ -10,12 +10,49 @@ plugins {
     alias(libs.plugins.spw.workshop)
 }
 
+val pluginVersion = "1.2.3"
+
 group = "com.spw.ai.assistant"
-version = "1.2.2"
+version = pluginVersion
 
 java {
     sourceCompatibility = JavaVersion.VERSION_25
     targetCompatibility = JavaVersion.VERSION_25
+}
+
+val buildInfoDir = layout.buildDirectory.dir("generated/source/buildInfo/kotlin")
+
+val generateBuildInfo = tasks.register("generateBuildInfo") {
+    inputs.property("pluginVersion", pluginVersion)
+    outputs.dir(buildInfoDir)
+    doLast {
+        val outFile = buildInfoDir.get().file("com/spw/ai/assistant/BuildInfo.kt").asFile
+        outFile.parentFile.mkdirs()
+        outFile.writeText(
+            """
+            package com.spw.ai.assistant
+
+            internal object BuildInfo {
+                const val VERSION: String = "$pluginVersion"
+                const val USER_AGENT: String = "Aura-SPW/$pluginVersion"
+            }
+            """.trimIndent() + "\n",
+            Charsets.UTF_8
+        )
+    }
+}
+
+sourceSets {
+    main {
+        kotlin.srcDir(generateBuildInfo)
+    }
+}
+
+tasks.processResources {
+    inputs.property("pluginVersion", pluginVersion)
+    filesMatching("preference_config.json") {
+        filter { line -> line.replace("__PLUGIN_VERSION__", pluginVersion) }
+    }
 }
 
 kotlin {
@@ -59,8 +96,8 @@ spmod {
     PluginClass = "com.spw.ai.assistant.AiAssistantPlugin"
     PluginId = "com.spw.ai.assistant"
     PluginName = "Aura"
-    PluginDescription = "AI 音乐助手 · 支持自定义 OpenAI 兼容 API 与多组预设切换，内嵌 SPW 原生界面，流式对话结合本地曲库智能选歌并一键载入播放队列开播"
-    PluginVersion = "1.2.2"
+    PluginDescription = "AI 音乐助手，支持外接 API Key，结合本地曲库对话分析品味、智能选歌并一键起播"
+    PluginVersion = pluginVersion
     PluginProvider = "Justmeowmeow"
     PluginHasConfig = true
     PluginOpenSourceUrl = "https://github.com/Justmeowmeow/spw-ai-assistant"

@@ -193,40 +193,6 @@ internal fun PlayTriangleIcon(
 }
 
 @Composable
-internal fun SendArrowIcon(
-    color: Color,
-    size: Dp = 16.dp,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val stroke = (w * 0.125f).coerceAtLeast(1.8f)
-        drawLine(
-            color = color,
-            start = Offset(w * 0.50f, h * 0.80f),
-            end = Offset(w * 0.50f, h * 0.22f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = color,
-            start = Offset(w * 0.24f, h * 0.46f),
-            end = Offset(w * 0.50f, h * 0.20f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = color,
-            start = Offset(w * 0.76f, h * 0.46f),
-            end = Offset(w * 0.50f, h * 0.20f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round
-        )
-    }
-}
-
-@Composable
 internal fun StopSquareIcon(
     color: Color,
     size: Dp = 12.dp,
@@ -353,6 +319,38 @@ internal fun SettingsGearIcon(
                 join = StrokeJoin.Round
             )
         )
+    }
+}
+
+@Composable
+internal fun SendRightArrowIcon(
+    color: Color,
+    size: Dp = 14.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.13f).coerceAtLeast(1.6f)
+        val cy = h * 0.50f
+        drawLine(color, Offset(w * 0.16f, cy), Offset(w * 0.80f, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.54f, h * 0.22f), Offset(w * 0.82f, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.54f, h * 0.78f), Offset(w * 0.82f, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+internal fun CheckMarkIcon(
+    color: Color,
+    size: Dp = 14.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.12f).coerceAtLeast(1.5f)
+        drawLine(color, Offset(w * 0.18f, h * 0.52f), Offset(w * 0.42f, h * 0.76f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w * 0.42f, h * 0.76f), Offset(w * 0.84f, h * 0.26f), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 

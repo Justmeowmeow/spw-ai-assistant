@@ -38,31 +38,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-fun EmbeddedStandaloneSettingsOverlay(
-    controller: EmbeddedUiController
-) {
-    val palette = rememberSpwPalette()
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = 36.dp, bottom = 72.dp, start = 20.dp, end = 20.dp)
-    ) {
-        EmbeddedSettingsModal(
-            controller = controller,
-            palette = palette,
-            onDismiss = { controller.closeSettingsOverlay() }
-        )
-    }
-}
-
-@Composable
 internal fun EmbeddedSettingsModal(
     controller: EmbeddedUiController,
     palette: SpwPalette,
     onDismiss: () -> Unit
 ) {
     val initialPreset = controller.activePreset()
-    val initialConfig = PluginConfig.load()
 
     var editingId by remember { mutableStateOf(initialPreset.id) }
     var name by remember { mutableStateOf(initialPreset.name) }
@@ -73,7 +54,6 @@ internal fun EmbeddedSettingsModal(
     var apiKey by remember { mutableStateOf(initialPreset.apiKey) }
     var model by remember { mutableStateOf(initialPreset.model) }
     var systemPrompt by remember { mutableStateOf(initialPreset.systemPrompt) }
-    var defaultCountText by remember { mutableStateOf(initialConfig.defaultPlaylistCount.toString()) }
     var showKey by remember { mutableStateOf(false) }
     var showModelDropdown by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
@@ -85,7 +65,6 @@ internal fun EmbeddedSettingsModal(
     var baselineApiKey by remember { mutableStateOf(initialPreset.apiKey) }
     var baselineModel by remember { mutableStateOf(initialPreset.model) }
     var baselineSystemPrompt by remember { mutableStateOf(initialPreset.systemPrompt) }
-    var baselineDefaultCount by remember { mutableStateOf(initialConfig.defaultPlaylistCount.toString()) }
 
     fun syncBaseline(
         id: String = editingId,
@@ -94,8 +73,7 @@ internal fun EmbeddedSettingsModal(
         u: String = if (p != ApiProvider.CUSTOM) p.defaultBaseUrl else baseUrl,
         k: String = apiKey,
         m: String = model,
-        sp: String = systemPrompt,
-        dc: String = defaultCountText
+        sp: String = systemPrompt
     ) {
         baselineId = id
         baselineName = n
@@ -104,7 +82,6 @@ internal fun EmbeddedSettingsModal(
         baselineApiKey = k
         baselineModel = m
         baselineSystemPrompt = sp
-        baselineDefaultCount = dc
     }
 
     val effectiveBaseUrlNow = if (provider != ApiProvider.CUSTOM) provider.defaultBaseUrl else baseUrl
@@ -114,8 +91,7 @@ internal fun EmbeddedSettingsModal(
         effectiveBaseUrlNow != baselineBaseUrl ||
         apiKey != baselineApiKey ||
         model != baselineModel ||
-        systemPrompt != baselineSystemPrompt ||
-        defaultCountText != baselineDefaultCount
+        systemPrompt != baselineSystemPrompt
 
     fun saveCurrentAndDismiss(shouldDismiss: Boolean) {
         val savedPreset = ApiPreset(
@@ -127,12 +103,7 @@ internal fun EmbeddedSettingsModal(
             model = model.trim().ifEmpty { provider.defaultModel },
             systemPrompt = systemPrompt.trim()
         )
-        val count = defaultCountText.toIntOrNull()?.coerceIn(5, 50) ?: PluginConfig.DEFAULT_COUNT
-        controller.savePreset(
-            preset = savedPreset,
-            defaultCount = count
-        )
-        defaultCountText = count.toString()
+        controller.savePreset(preset = savedPreset)
         syncBaseline(
             id = savedPreset.id,
             n = savedPreset.name,
@@ -140,8 +111,7 @@ internal fun EmbeddedSettingsModal(
             u = savedPreset.baseUrl,
             k = savedPreset.apiKey,
             m = savedPreset.model,
-            sp = savedPreset.systemPrompt,
-            dc = count.toString()
+            sp = savedPreset.systemPrompt
         )
         showDiscardConfirm = false
         if (shouldDismiss) onDismiss()
@@ -171,8 +141,7 @@ internal fun EmbeddedSettingsModal(
             u = if (resolvedProvider != ApiProvider.CUSTOM) resolvedProvider.defaultBaseUrl else p.baseUrl,
             k = p.apiKey,
             m = p.model,
-            sp = p.systemPrompt,
-            dc = defaultCountText
+            sp = p.systemPrompt
         )
     }
 
@@ -182,7 +151,7 @@ internal fun EmbeddedSettingsModal(
         apiKey = apiKey,
         model = model.ifBlank { provider.defaultModel },
         systemPrompt = systemPrompt,
-        defaultPlaylistCount = defaultCountText.toIntOrNull()?.coerceIn(5, 50) ?: PluginConfig.DEFAULT_COUNT
+        defaultPlaylistCount = controller.hostPreferences.defaultPlaylistCount
     )
 
     Box(
@@ -196,20 +165,26 @@ internal fun EmbeddedSettingsModal(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .width(640.dp)
-                .fillMaxHeight(0.92f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.cardBg)
-                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
-                .padding(18.dp)
+                .fillMaxSize()
+                .padding(top = 44.dp, bottom = 88.dp, start = 20.dp, end = 20.dp),
+            contentAlignment = Alignment.Center
         ) {
+            Column(
+                modifier = Modifier
+                    .width(640.dp)
+                    .fillMaxHeight(0.92f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.popupBg)
+                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .padding(18.dp)
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -399,9 +374,6 @@ internal fun EmbeddedSettingsModal(
                     }
                 )
 
-                FieldLabel("默认推荐歌曲数（5~50）", palette)
-                CompactTextField(defaultCountText, { defaultCountText = it.filter(Char::isDigit) }, "15", palette)
-
                 FieldLabel("自定义系统提示词（可选）", palette)
                 CompactTextField(systemPrompt, { systemPrompt = it }, "留空使用内置 Aura 提示词", palette)
             }
@@ -434,6 +406,7 @@ internal fun EmbeddedSettingsModal(
                 ) {
                     saveCurrentAndDismiss(shouldDismiss = true)
                 }
+            }
             }
         }
 

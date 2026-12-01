@@ -80,4 +80,51 @@ class LocalDataStoreTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `persisted json includes schemaVersion and remains backward compatible with legacy files`() {
+        val dir = Files.createTempDirectory("spw-store-schema")
+        try {
+            val store = LocalDataStore(dir)
+            val fallback = AiSettings(
+                baseUrl = PluginConfig.DEFAULT_BASE_URL,
+                apiKey = "",
+                model = PluginConfig.DEFAULT_MODEL,
+                systemPrompt = "",
+                defaultPlaylistCount = 15
+            )
+            store.loadPresets(fallback)
+            store.saveChatState(
+                listOf(JSONObject().put("role", "user").put("content", "hi")),
+                listOf(ChatDisplayMessage("你", "hi", "user"))
+            )
+
+            val presetsJson = LocalDataStore.readJsonObject(dir.resolve("presets.json"))!!
+            val chatJson = LocalDataStore.readJsonObject(dir.resolve("chat_history.json"))!!
+            assertEquals(LocalDataStore.SCHEMA_VERSION, presetsJson.optInt("schemaVersion"))
+            assertEquals(LocalDataStore.SCHEMA_VERSION, chatJson.optInt("schemaVersion"))
+
+            // 模拟旧版无 schemaVersion 的 presets.json，确认可无缝加载
+            val legacyJson = JSONObject()
+                .put("activePresetId", "legacy-1")
+                .put(
+                    "presets",
+                    org.json.JSONArray().put(
+                        JSONObject()
+                            .put("id", "legacy-1")
+                            .put("name", "Legacy DeepSeek")
+                            .put("baseUrl", "https://api.deepseek.com/v1")
+                            .put("apiKey", "k")
+                            .put("model", "deepseek-chat")
+                    )
+                )
+            Files.writeString(dir.resolve("presets.json"), legacyJson.toString(2))
+
+            val loadedLegacy = store.loadPresets { error("should load existing file without seed") }
+            assertEquals("legacy-1", loadedLegacy.activePresetId)
+            assertEquals("Legacy DeepSeek", loadedLegacy.activePreset().name)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

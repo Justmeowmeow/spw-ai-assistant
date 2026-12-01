@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +43,7 @@ internal data class SpwPalette(
     val fontFamily: FontFamily? = null,
     val canvasBg: Color,
     val cardBg: Color,
+    val popupBg: Color,
     val subtleBg: Color,
     val hoverBg: Color,
     val inputBg: Color,
@@ -67,51 +69,54 @@ internal data class SpwPalette(
 
 private val LightSpwPalette = SpwPalette(
     isDark = false,
-    canvasBg = Color(0xFFF6F7F9),
-    cardBg = Color(0xFFFFFFFF),
-    subtleBg = Color(0xFFF3F4F7),
-    hoverBg = Color(0xFFECEEF2),
-    inputBg = Color(0xFFF5F6F8),
+    canvasBg = Color(0xFFF8F8F8), // 0x64FFFFFF over SaltTheme.colors.background (#FFF3F3F3)
+    cardBg = Color(0x80FFFFFF),
+    popupBg = Color(0xFFFFFFFF),
+    subtleBg = Color(0x0A000000),
+    hoverBg = Color(0x14000000),
+    inputBg = Color(0xFFF3F4F7),
     sidebarSelectedBg = Color(0x0D000000), // 与 SPW 原生 SidebarItemLayout 0.05 alpha 一致
-    border = Color(0xFFE4E7EC),
-    borderSubtle = Color(0xFFEEF0F4),
-    textPrimary = Color(0xFF18181B),
+    border = Color(0x1F000000),
+    borderSubtle = Color(0x12000000),
+    textPrimary = Color(0xFF1E1715),
     textSecondary = Color(0xFF667085),
-    textMuted = Color(0xFF98A2B3),
-    accent = Color(0xFF007AFF),
-    accentSoft = Color(0xFFEFF6FF),
-    accentBorder = Color(0xFFBFDBFE),
-    accentText = Color(0xFF0066D6),
-    userBubbleBg = Color(0xFFEAF3FF),
-    userBubbleBorder = Color(0xFFD0E4FF),
-    assistantBubbleBg = Color(0xFFFAFAFC),
+    textMuted = Color(0x80000000),
+    accent = Color(0xFF0470E6),
+    accentSoft = Color(0x1A0470E6),
+    accentBorder = Color(0x4D0470E6),
+    accentText = Color(0xFF0470E6),
+    userBubbleBg = Color(0x1A0470E6),
+    userBubbleBorder = Color(0x380470E6),
+    assistantBubbleBg = Color(0xB3FFFFFF),
     success = Color(0xFF16A34A),
     warn = Color(0xFFD97706),
     error = Color(0xFFDC2626),
-    errorSoft = Color(0xFFFEE2E2),
+    errorSoft = Color(0x26DC2626),
     scrim = Color(0x55000000)
 )
 
 private val DarkSpwPalette = SpwPalette(
     isDark = true,
-    canvasBg = Color(0xFF13151B),
-    cardBg = Color(0xFF1B1E27),
-    subtleBg = Color(0xFF232733),
-    hoverBg = Color(0xFF2B3040),
-    inputBg = Color(0xFF232834),
+    // 与 SPW 1.19.3.0 原生主内容区完全一致的中性炭灰体系（无偏蓝色相）
+    canvasBg = Color(0xFF232323),          // 0x1E3A3A3A over SaltTheme.colors.background (#FF202020)
+    cardBg = Color(0x08FFFFFF),            // SaltTheme.colors.subBackground
+    popupBg = Color(0xFF222224),           // 不透明弹窗与菜单底色
+    subtleBg = Color(0x0CFFFFFF),
+    hoverBg = Color(0x18FFFFFF),
+    inputBg = Color(0x10FFFFFF),
     sidebarSelectedBg = Color(0x14FFFFFF), // 与 SPW 深色侧边栏原生选中态一致
-    border = Color(0xFF2E3442),
-    borderSubtle = Color(0xFF252A36),
-    textPrimary = Color(0xFFF1F4F9),
-    textSecondary = Color(0xFF9BA3B5),
-    textMuted = Color(0xFF6C7486),
-    accent = Color(0xFF3B82F6),
-    accentSoft = Color(0x263B82F6),
-    accentBorder = Color(0x553B82F6),
-    accentText = Color(0xFF60A5FA),
-    userBubbleBg = Color(0xFF1D2C44),
-    userBubbleBorder = Color(0xFF2E4568),
-    assistantBubbleBg = Color(0xFF1F232E),
+    border = Color(0x1AEBEEF1),            // SaltTheme.colors.stroke
+    borderSubtle = Color(0x10EBEEF1),
+    textPrimary = Color(0xFFEBEEF1),       // SaltTheme.colors.text
+    textSecondary = Color(0xBFE1E6EB),     // SaltTheme.colors.subText
+    textMuted = Color(0x78E1E6EB),
+    accent = Color(0xFF0088FF),            // 高对比按钮主色
+    accentSoft = Color(0x244CC2FF),
+    accentBorder = Color(0x554CC2FF),
+    accentText = Color(0xFF4CC2FF),        // SPW 深色原生 highlight (#FF4CC2FF)
+    userBubbleBg = Color(0x260088FF),
+    userBubbleBorder = Color(0x4D4CC2FF),
+    assistantBubbleBg = Color(0x0EFFFFFF),
     success = Color(0xFF22C55E),
     warn = Color(0xFFF59E0B),
     error = Color(0xFFEF4444),
@@ -119,21 +124,181 @@ private val DarkSpwPalette = SpwPalette(
     scrim = Color(0x88000000)
 )
 
+private data class HostSaltColors(
+    val highlight: Color,
+    val background: Color,
+    val subBackground: Color,
+    val popup: Color,
+    val stroke: Color,
+    val text: Color,
+    val subText: Color
+)
+
+@OptIn(InternalComposeApi::class)
+@Composable
+private fun rememberHostSaltColors(): HostSaltColors? {
+    val composer = currentComposer
+    return runCatching {
+        val themeCls = Class.forName(SpwHostSymbols.SALT_THEME_CLASS)
+        val themeInstance = themeCls.getField(SpwHostSymbols.SALT_THEME_INSTANCE).get(null)
+        val colorsObj = themeCls.getMethod(SpwHostSymbols.SALT_THEME_COLORS_METHOD, Composer::class.java)
+            .invoke(themeInstance, composer) ?: return null
+        val cls = colorsObj.javaClass
+        fun readColor(methodName: String): Color? {
+            val raw = (cls.getMethod(methodName).invoke(colorsObj) as? Long) ?: return null
+            if (raw == 0L || raw == 16L) return null
+            return Color(raw.toULong())
+        }
+        val bg = readColor(SpwHostSymbols.SALT_COLORS_BACKGROUND_METHOD) ?: return null
+        val subBg = readColor(SpwHostSymbols.SALT_COLORS_SUB_BACKGROUND_METHOD) ?: bg
+        val text = readColor(SpwHostSymbols.SALT_COLORS_TEXT_METHOD) ?: return null
+        val subText = readColor(SpwHostSymbols.SALT_COLORS_SUB_TEXT_METHOD) ?: text.copy(alpha = 0.72f)
+        val highlight = readColor(SpwHostSymbols.SALT_COLORS_HIGHLIGHT_METHOD) ?: Color(0xFF0088FF)
+        val popup = readColor(SpwHostSymbols.SALT_COLORS_POPUP_METHOD) ?: bg
+        val stroke = readColor(SpwHostSymbols.SALT_COLORS_STROKE_METHOD) ?: text.copy(alpha = 0.12f)
+        HostSaltColors(
+            highlight = highlight,
+            background = bg,
+            subBackground = subBg,
+            popup = popup,
+            stroke = stroke,
+            text = text,
+            subText = subText
+        )
+    }.onFailure { err ->
+        AuraLog.warnOnce("host-salt-colors", "读取宿主 SaltTheme.colors 失败，回退至内置色板", err)
+    }.getOrNull()
+}
+
+private fun readHostWindowStyleName(): String {
+    return runCatching {
+        val appConfigCls = Class.forName(SpwHostSymbols.APP_CONFIG_CLASS)
+        val instance = appConfigCls.getField("INSTANCE").get(null)
+        appConfigCls.getMethod("getSpwWindowStyle").invoke(instance)?.toString().orEmpty()
+    }.getOrDefault("None")
+}
+
+private fun hasHostCustomWallpaper(): Boolean {
+    return runCatching {
+        val appConfigCls = Class.forName(SpwHostSymbols.APP_CONFIG_CLASS)
+        val instance = appConfigCls.getField("INSTANCE").get(null)
+        val path = appConfigCls.getMethod("getWallpaperFilePath").invoke(instance) as? String
+        path?.isNotBlank() == true
+    }.getOrDefault(false)
+}
+
+@OptIn(InternalComposeApi::class)
+@Composable
+private fun rememberHostContentSurfaceTint(): Color? {
+    val composer = currentComposer
+    return runCatching {
+        val cls = Class.forName(SpwHostSymbols.MAIN_CONTENT_TINT_CLASS)
+        val raw = (cls.getMethod(SpwHostSymbols.MAIN_CONTENT_TINT_METHOD, Composer::class.java)
+            .invoke(null, composer) as? Long) ?: return null
+        if (raw == 0L || raw == 16L) return null
+        Color(raw.toULong())
+    }.onFailure { err ->
+        AuraLog.warnOnce("host-content-tint", "读取宿主主内容区画布叠加色失败，回退至内置色值", err)
+    }.getOrNull()
+}
+
 @Composable
 internal fun rememberSpwPalette(): SpwPalette {
     val systemDark = isSystemInDarkTheme()
     val hostDark = rememberHostDarkTheme(systemDark)
     val fontFamily = rememberHostFontFamily()
-    val base = if (hostDark) DarkSpwPalette else LightSpwPalette
-    return base.copy(fontFamily = fontFamily)
+    val hostColors = rememberHostSaltColors()
+    val contentTint = rememberHostContentSurfaceTint()
+    val windowStyle = readHostWindowStyleName()
+    val isTranslucentBackdrop = (windowStyle.isNotBlank() && windowStyle != "None") || hasHostCustomWallpaper()
+    val useTransparentCanvas = EmbeddedUiHooks.isHostContentHiddenHookActive
+
+    if (!hostDark) {
+        val baseBg = hostColors?.background?.takeIf { it.alpha >= 0.95f } ?: Color(0xFFF3F3F3)
+        val fallbackCanvas = (contentTint ?: Color(0x64FFFFFF)).compositeOver(baseBg)
+        val canvasBg = if (useTransparentCanvas) Color.Transparent else fallbackCanvas
+        if (hostColors == null) {
+            return LightSpwPalette.copy(fontFamily = fontFamily, canvasBg = canvasBg)
+        }
+        val highlight = hostColors.highlight
+        val border = hostColors.stroke.let { s ->
+            if (s.alpha < 0.08f) Color(0x1A000000) else s
+        }
+        val popupBg = if (hostColors.popup.alpha >= 0.95f) {
+            hostColors.popup
+        } else {
+            hostColors.popup.compositeOver(Color.White)
+        }
+        // 保留 4 种浅色样式各自的原生半透明卡片色（None #80FFFFFF / Acrylic #33FFFFFF / Mica #B9FFFFFF / MicaAlt #99FFFFFF）
+        val cardBg = hostColors.subBackground
+        val inputBg = if (isTranslucentBackdrop) Color(0x88FFFFFF) else Color(0xFFF3F4F7)
+        val assistantBg = if (isTranslucentBackdrop) {
+            hostColors.subBackground
+        } else {
+            Color(0xCCFFFFFF)
+        }
+        return LightSpwPalette.copy(
+            fontFamily = fontFamily,
+            canvasBg = canvasBg,
+            cardBg = cardBg,
+            popupBg = popupBg,
+            inputBg = inputBg,
+            border = border,
+            borderSubtle = border.copy(alpha = (border.alpha * 0.6f).coerceAtLeast(0.06f)),
+            textPrimary = hostColors.text,
+            textSecondary = hostColors.subText,
+            textMuted = hostColors.text.copy(alpha = 0.48f),
+            accent = highlight,
+            accentSoft = highlight.copy(alpha = 0.12f),
+            accentBorder = highlight.copy(alpha = 0.34f),
+            accentText = highlight,
+            userBubbleBg = highlight.copy(alpha = 0.11f),
+            userBubbleBorder = highlight.copy(alpha = 0.25f),
+            assistantBubbleBg = assistantBg
+        )
+    }
+
+    val baseBg = hostColors?.background?.takeIf { it.alpha >= 0.95f } ?: Color(0xFF202020)
+    val fallbackCanvas = (contentTint ?: Color(0x1E3A3A3A)).compositeOver(baseBg)
+    val canvasBg = if (useTransparentCanvas) Color.Transparent else fallbackCanvas
+    if (hostColors == null) {
+        return DarkSpwPalette.copy(fontFamily = fontFamily, canvasBg = canvasBg)
+    }
+    val highlight = hostColors.highlight
+    val border = hostColors.stroke.let { s ->
+        if (s.alpha < 0.08f) Color(0x1AEBEEF1) else s
+    }
+    val popupBg = if (hostColors.popup.alpha >= 0.95f) {
+        hostColors.popup
+    } else {
+        hostColors.popup.compositeOver(Color(0xFF222224))
+    }
+    // 保留 4 种深色样式各自的原生半透明卡片色（None #08FFFFFF / Acrylic·Mica·MicaAlt #0DFFFFFF）
+    val cardBg = hostColors.subBackground
+    return DarkSpwPalette.copy(
+        fontFamily = fontFamily,
+        canvasBg = canvasBg,
+        cardBg = cardBg,
+        popupBg = popupBg,
+        border = border,
+        borderSubtle = border.copy(alpha = (border.alpha * 0.6f).coerceAtLeast(0.06f)),
+        textPrimary = hostColors.text,
+        textSecondary = hostColors.subText,
+        textMuted = hostColors.text.copy(alpha = 0.48f),
+        accentSoft = highlight.copy(alpha = 0.16f),
+        accentBorder = highlight.copy(alpha = 0.38f),
+        accentText = highlight,
+        userBubbleBg = Color(0xFF0088FF).copy(alpha = 0.17f),
+        userBubbleBorder = highlight.copy(alpha = 0.34f)
+    )
 }
 
 @Composable
 internal fun rememberHostFontFamily(): FontFamily? {
     val local = remember {
         runCatching {
-            val cls = Class.forName("androidx.compose.ui.\u02B6")
-            cls.getMethod("\u0529").invoke(null) as? CompositionLocal<*>
+            val cls = Class.forName(SpwHostSymbols.SALT_TEXT_STYLES_HOLDER_CLASS)
+            cls.getMethod(SpwHostSymbols.SALT_TEXT_STYLES_LOCAL_GETTER).invoke(null) as? CompositionLocal<*>
         }.getOrNull()
     } ?: return null
     val saltTextStyles = local.current ?: return null
@@ -148,7 +313,7 @@ internal fun rememberHostFontFamily(): FontFamily? {
 
 private fun rememberHostDarkTheme(systemDark: Boolean): Boolean {
     return runCatching {
-        val appConfigCls = Class.forName("com.xuncorp.voxzen.util.AppConfig")
+        val appConfigCls = Class.forName(SpwHostSymbols.APP_CONFIG_CLASS)
         val instance = appConfigCls.getField("INSTANCE").get(null)
         val themeEnum = appConfigCls.getMethod("getLightDarkTheme").invoke(instance)
         when (themeEnum?.toString()) {
@@ -167,18 +332,19 @@ private fun rememberHostDarkTheme(systemDark: Boolean): Boolean {
 internal fun rememberHostSidebarBgColors(palette: SpwPalette): Pair<Color, Color> {
     val local = remember {
         runCatching {
-            val cls = Class.forName("androidx.compose.ui.\u04CC")
-            cls.getMethod("\u037F").invoke(null) as? CompositionLocal<*>
+            val cls = Class.forName(SpwHostSymbols.SIDEBAR_ITEM_LAYOUT_CLASS)
+            cls.getMethod(SpwHostSymbols.SIDEBAR_ITEM_STYLE_LOCAL_GETTER).invoke(null) as? CompositionLocal<*>
         }.getOrNull()
     }
     val style = local?.current
     return remember(style, palette.isDark) {
+        val fallbackHover = palette.sidebarSelectedBg.copy(alpha = palette.sidebarSelectedBg.alpha * 0.65f)
         if (style == null) {
-            palette.sidebarSelectedBg to palette.sidebarSelectedBg.copy(alpha = 0.65f)
+            palette.sidebarSelectedBg to fallbackHover
         } else {
             runCatching {
                 val bgMethod = style.javaClass.getMethod(
-                    "\u037F",
+                    SpwHostSymbols.SIDEBAR_STYLE_BG_METHOD,
                     Boolean::class.javaPrimitiveType,
                     Boolean::class.javaPrimitiveType
                 )
@@ -191,9 +357,11 @@ internal fun rememberHostSidebarBgColors(palette: SpwPalette): Pair<Color, Color
                     EmbeddedUiHooks.bypassSidebarStyleMask = false
                 }
                 val selColor = if (selRaw != 0L && selRaw != 16L) Color(selRaw.toULong()) else palette.sidebarSelectedBg
-                val hovColor = if (hovRaw != 0L && hovRaw != 16L) Color(hovRaw.toULong()) else selColor.copy(alpha = 0.65f)
+                val hovColor = if (hovRaw != 0L && hovRaw != 16L) Color(hovRaw.toULong()) else selColor.copy(alpha = selColor.alpha * 0.65f)
                 selColor to hovColor
-            }.getOrDefault(palette.sidebarSelectedBg to palette.sidebarSelectedBg.copy(alpha = 0.65f))
+            }.onFailure { err ->
+                AuraLog.warnOnce("host-sidebar-bg", "读取宿主 SidebarItemStyle 背景色失败，回退至内置色板", err)
+            }.getOrDefault(palette.sidebarSelectedBg to fallbackHover)
         }
     }
 }
@@ -207,13 +375,15 @@ internal fun rememberHostSidebarBgColors(palette: SpwPalette): Pair<Color, Color
 internal fun rememberHostScreenHeaderMetrics(): Pair<Dp, Dp> {
     val composer = currentComposer
     return runCatching {
-        val cls = Class.forName("androidx.compose.ui.\u0F51")
-        val instance = cls.getField("\u037F").get(null)
-        val titleBarHeight = (cls.getMethod("\u037F").invoke(instance) as? Float)?.dp ?: 56.dp
-        val paddingValues = cls.getMethod("\u037F", Composer::class.java)
+        val cls = Class.forName(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_CLASS)
+        val instance = cls.getField(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_INSTANCE).get(null)
+        val titleBarHeight = (cls.getMethod(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_METHOD).invoke(instance) as? Float)?.dp ?: 56.dp
+        val paddingValues = cls.getMethod(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_METHOD, Composer::class.java)
             .invoke(instance, composer) as? PaddingValues
         val topInset = paddingValues?.calculateTopPadding() ?: 36.dp
         topInset to titleBarHeight
+    }.onFailure { err ->
+        AuraLog.warnOnce("host-header-metrics", "读取宿主 BasicScreenDefaults 失败，回退至默认顶栏尺寸", err)
     }.getOrDefault(36.dp to 56.dp)
 }
 
@@ -258,7 +428,7 @@ internal fun CompactTextField(
             singleLine = true,
             visualTransformation = visualTransformation,
             textStyle = TextStyle(fontFamily = palette.fontFamily, color = palette.textPrimary, fontSize = 12.sp),
-            cursorBrush = SolidColor(palette.accent),
+            cursorBrush = SolidColor(if (palette.isDark) Color.White else palette.accent),
             modifier = Modifier
                 .fillMaxWidth()
                 .onFocusChanged { focused = it.isFocused }

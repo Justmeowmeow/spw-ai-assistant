@@ -17,9 +17,8 @@ class AiAssistantPlugin(
     private var configManager: ConfigManager? = null
     private val configListener = Consumer<ConfigHelper> { config ->
         runCatching {
-            val showSidebar = config.get(PluginConfig.KEY_SHOW_SIDEBAR_ENTRY, true)
-            embeddedController?.updateShowSidebarEntry(showSidebar)
-            embeddedController?.syncFromHostConfig()
+            val prefs = PluginConfig.readHostPreferences(config)
+            embeddedController?.updateHostPreferences(prefs)
         }
     }
 
@@ -72,7 +71,8 @@ class AiAssistantPlugin(
             val hooks = embeddedHooks
             val controller = embeddedController
             if (hooks?.isEmbeddedActive == true && controller != null) {
-                controller.openSettingsOverlay()
+                hooks.ensureHostContentHideHookInstalled()
+                controller.openWithSettings()
                 return
             }
             WorkshopApi.ui.toast(
@@ -104,7 +104,7 @@ class AiAssistantPlugin(
                     conn.instanceFollowRedirects = false
                     conn.connectTimeout = 10_000
                     conn.readTimeout = 10_000
-                    conn.setRequestProperty("User-Agent", "Aura-SPW/$CURRENT_VERSION")
+                    conn.setRequestProperty("User-Agent", BuildInfo.USER_AGENT)
 
                     val code = conn.responseCode
                     val location = conn.getHeaderField("Location").orEmpty().trim()
@@ -117,18 +117,18 @@ class AiAssistantPlugin(
                     }
                     if (tag.isBlank()) {
                         WorkshopApi.ui.toast(
-                            "当前尚未发布 GitHub Release（当前版本 $CURRENT_VERSION）",
+                            "当前尚未发布 GitHub Release（当前版本 ${BuildInfo.VERSION}）",
                             WorkshopApi.Ui.ToastType.Warning
                         )
                         return@Thread
                     }
 
                     val targetUrl = if (location.startsWith("http")) location else "$RELEASES_PAGE_URL/tag/$tag"
-                    if (!isRemoteNewer(tag, CURRENT_VERSION)) {
-                        WorkshopApi.ui.toast("已是最新版本（$CURRENT_VERSION）", WorkshopApi.Ui.ToastType.Success)
+                    if (!isRemoteNewer(tag, BuildInfo.VERSION)) {
+                        WorkshopApi.ui.toast("已是最新版本（${BuildInfo.VERSION}）", WorkshopApi.Ui.ToastType.Success)
                     } else {
                         WorkshopApi.ui.toast(
-                            "发现新版本 $tag（当前 $CURRENT_VERSION），正在打开发布页...",
+                            "发现新版本 $tag（当前 ${BuildInfo.VERSION}），正在打开发布页...",
                             WorkshopApi.Ui.ToastType.Success
                         )
                         runCatching {
@@ -187,7 +187,6 @@ class AiAssistantPlugin(
             return SemVer(core, parts.getOrElse(1) { "" })
         }
 
-        private const val CURRENT_VERSION = "1.2.2"
         private const val LATEST_RELEASE_WEB_URL = "https://github.com/Justmeowmeow/spw-ai-assistant/releases/latest"
         private const val RELEASES_PAGE_URL = "https://github.com/Justmeowmeow/spw-ai-assistant/releases"
     }

@@ -44,13 +44,16 @@ class LibraryService(
         WorkshopApi.library.getAllTracks()
             .toCompletableFuture()
             .get(30, TimeUnit.SECONDS)
+    },
+    private val currentMediaProvider: () -> MediaItem? = {
+        runCatching { WorkshopApi.playback.getCurrentMediaItem() }.getOrNull()
+    },
+    private val isPlayingProvider: () -> Boolean = {
+        runCatching { WorkshopApi.playback.isPlaying() }.getOrDefault(false)
     }
 ) {
     @Volatile
     private var cachedTracks: List<TrackEntry> = emptyList()
-
-    @Volatile
-    private var lastLoadedAt: Long = 0L
 
     fun hasLibraryReadPermission(): Boolean = permissionChecker()
 
@@ -77,7 +80,6 @@ class LibraryService(
             .filter { it.path.isNotBlank() }
             .mapIndexed { idx, mediaItem -> TrackEntry(idx + 1, mediaItem) }
         cachedTracks = entries
-        lastLoadedAt = System.currentTimeMillis()
         return entries
     }
 
@@ -176,9 +178,9 @@ class LibraryService(
         if (!hasLibraryReadPermission()) {
             return "未授予曲库读取权限，无法读取当前播放歌曲信息。"
         }
-        val current = runCatching { WorkshopApi.playback.getCurrentMediaItem() }.getOrNull()
+        val current = currentMediaProvider()
             ?: return "当前没有正在播放或选中的歌曲。"
-        val isPlaying = runCatching { WorkshopApi.playback.isPlaying() }.getOrDefault(false)
+        val isPlaying = isPlayingProvider()
         val matchedIndex = cachedTracks.firstOrNull {
             (current.id.isNotBlank() && it.item.id == current.id) || it.item.path == current.path
         }?.index

@@ -15,10 +15,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.Paths
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -59,7 +56,7 @@ data class ChatGptAuthState(
  * - 支持自动刷新单次轮换 `refresh_token`（`resource=https://api.openai.com/v1`，刷新时不携带 `scope`）
  */
 class ChatGptAuthService(
-    private val baseDir: Path = defaultDataDir()
+    private val baseDir: Path = LocalDataStore.defaultDataDir()
 ) {
     private val authFile: Path = baseDir.resolve("chatgpt_auth.json")
     private val activeServerSocket = AtomicReference<ServerSocket?>(null)
@@ -378,7 +375,7 @@ class ChatGptAuthService(
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
         conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("User-Agent", "Aura-SPW/1.2.2")
+        conn.setRequestProperty("User-Agent", BuildInfo.USER_AGENT)
         try {
             conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
             val code = conn.responseCode
@@ -470,28 +467,24 @@ class ChatGptAuthService(
     }
 
     private fun readFromDisk(): ChatGptAuthState {
-        if (Files.exists(authFile)) {
-            val obj = runCatching {
-                JSONObject(Files.readString(authFile, StandardCharsets.UTF_8))
-            }.getOrNull()
-            if (obj != null) {
-                val hostId = obj.optString("extAgentHostId", "").trim()
-                    .ifBlank { generateHostId() }
-                val state = ChatGptAuthState(
-                    extAgentHostId = hostId,
-                    clientId = obj.optString("clientId", "").trim(),
-                    accessToken = obj.optString("accessToken", "").trim(),
-                    refreshToken = obj.optString("refreshToken", "").trim(),
-                    idToken = obj.optString("idToken", "").trim(),
-                    expiresAtEpochSec = obj.optLong("expiresAtEpochSec", 0L),
-                    accountEmail = obj.optString("accountEmail", "").trim(),
-                    accountName = obj.optString("accountName", "").trim()
-                )
-                if (obj.optString("extAgentHostId", "").isBlank()) {
-                    writeToDisk(state)
-                }
-                return state
+        val obj = LocalDataStore.readJsonObject(authFile)
+        if (obj != null) {
+            val hostId = obj.optString("extAgentHostId", "").trim()
+                .ifBlank { generateHostId() }
+            val state = ChatGptAuthState(
+                extAgentHostId = hostId,
+                clientId = obj.optString("clientId", "").trim(),
+                accessToken = obj.optString("accessToken", "").trim(),
+                refreshToken = obj.optString("refreshToken", "").trim(),
+                idToken = obj.optString("idToken", "").trim(),
+                expiresAtEpochSec = obj.optLong("expiresAtEpochSec", 0L),
+                accountEmail = obj.optString("accountEmail", "").trim(),
+                accountName = obj.optString("accountName", "").trim()
+            )
+            if (obj.optString("extAgentHostId", "").isBlank()) {
+                writeToDisk(state)
             }
+            return state
         }
         val fresh = ChatGptAuthState(extAgentHostId = generateHostId())
         writeToDisk(fresh)
@@ -500,8 +493,8 @@ class ChatGptAuthService(
 
     private fun writeToDisk(state: ChatGptAuthState) {
         runCatching {
-            Files.createDirectories(baseDir)
             val obj = JSONObject()
+                .put("schemaVersion", SCHEMA_VERSION)
                 .put("extAgentHostId", state.extAgentHostId)
                 .put("clientId", state.clientId)
                 .put("accessToken", state.accessToken)
@@ -510,13 +503,9 @@ class ChatGptAuthService(
                 .put("expiresAtEpochSec", state.expiresAtEpochSec)
                 .put("accountEmail", state.accountEmail)
                 .put("accountName", state.accountName)
-            val tmp = authFile.resolveSibling("${authFile.fileName}.tmp")
-            Files.writeString(tmp, obj.toString(2), StandardCharsets.UTF_8)
-            try {
-                Files.move(tmp, authFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            } catch (_: Exception) {
-                Files.move(tmp, authFile, StandardCopyOption.REPLACE_EXISTING)
-            }
+            LocalDataStore.writeJsonAtomic(authFile, obj.toString(2))
+        }.onFailure { err ->
+            AuraLog.warnOnce("chatgpt-auth-write", "保存 ChatGPT OAuth 状态失败", err)
         }
     }
 
@@ -557,17 +546,13 @@ class ChatGptAuthService(
     private data class CallbackPayload(val code: String, val clientId: String)
 
     companion object {
+        const val SCHEMA_VERSION = 1
         const val AUTHORIZE_ENDPOINT = "https://auth.openai.com/api/accounts/authorize"
         const val TOKEN_ENDPOINT = "https://auth.openai.com/api/accounts/oauth/token"
         const val API_RESOURCE = "https://api.openai.com/v1"
         const val DYNAMIC_CLIENT_ID = "dynamic_agent_client"
         const val AGENT_NAME_HINT = "Aura (Salt Player)"
         const val REQUIRED_SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
-
-        fun defaultDataDir(): Path {
-            val home = System.getProperty("user.home")?.takeIf { it.isNotBlank() } ?: "."
-            return Paths.get(home, ".spw-ai-assistant")
-        }
 
         private fun generateHostId(): String = "urn:uuid:${UUID.randomUUID()}"
 

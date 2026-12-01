@@ -32,8 +32,7 @@ data class PresetsState(
 data class PersistedPlaylistCard(
     val title: String,
     val description: String,
-    val tracks: List<SavedPlaylistTrack>,
-    val filePath: String = ""
+    val tracks: List<SavedPlaylistTrack>
 )
 
 data class ChatDisplayMessage(
@@ -56,7 +55,10 @@ class LocalDataStore(
 
     // -------------------- API Presets --------------------
 
-    fun loadPresets(fallbackSettings: AiSettings): PresetsState {
+    fun loadPresets(fallbackSettings: AiSettings): PresetsState =
+        loadPresets { fallbackSettings }
+
+    fun loadPresets(seedProvider: () -> AiSettings): PresetsState {
         val obj = readJsonObject(presetsFile)
         if (obj != null) {
             val arr = obj.optJSONArray("presets")
@@ -85,9 +87,10 @@ class LocalDataStore(
             }
         }
 
+        val fallbackSettings = seedProvider()
         val seeded = ApiPreset(
             id = newId(),
-            name = fallbackSettings.provider.displayName,
+            name = fallbackSettings.provider.shortPresetName,
             providerId = fallbackSettings.provider.id,
             baseUrl = fallbackSettings.effectiveBaseUrl(),
             apiKey = fallbackSettings.apiKey,
@@ -114,12 +117,13 @@ class LocalDataStore(
             )
         }
         val root = JSONObject()
+            .put("schemaVersion", SCHEMA_VERSION)
             .put("activePresetId", state.activePresetId)
             .put("presets", arr)
         writeJsonAtomic(presetsFile, root.toString(2))
     }
 
-    fun upsertPreset(
+    fun withUpsertedPreset(
         currentState: PresetsState,
         preset: ApiPreset,
         setActive: Boolean = true
@@ -132,12 +136,20 @@ class LocalDataStore(
             mutable.add(preset)
         }
         val nextActive = if (setActive) preset.id else currentState.activePresetId
-        val updated = PresetsState(nextActive, mutable)
+        return PresetsState(nextActive, mutable)
+    }
+
+    fun upsertPreset(
+        currentState: PresetsState,
+        preset: ApiPreset,
+        setActive: Boolean = true
+    ): PresetsState {
+        val updated = withUpsertedPreset(currentState, preset, setActive)
         savePresets(updated)
         return updated
     }
 
-    fun deletePreset(currentState: PresetsState, presetId: String): PresetsState {
+    fun withDeletedPreset(currentState: PresetsState, presetId: String): PresetsState {
         if (currentState.presets.size <= 1) {
             return currentState
         }
@@ -148,8 +160,14 @@ class LocalDataStore(
         } else {
             currentState.activePresetId
         }
-        val updated = PresetsState(nextActive, remaining)
-        savePresets(updated)
+        return PresetsState(nextActive, remaining)
+    }
+
+    fun deletePreset(currentState: PresetsState, presetId: String): PresetsState {
+        val updated = withDeletedPreset(currentState, presetId)
+        if (updated !== currentState) {
+            savePresets(updated)
+        }
         return updated
     }
 
@@ -229,6 +247,7 @@ class LocalDataStore(
         }
 
         val root = JSONObject()
+            .put("schemaVersion", SCHEMA_VERSION)
             .put("llmHistory", llmArr)
             .put("displayMessages", dispArr)
         writeJsonAtomic(chatHistoryFile, root.toString(2))
@@ -257,14 +276,12 @@ class LocalDataStore(
         return JSONObject()
             .put("title", card.title)
             .put("description", card.description)
-            .put("filePath", card.filePath)
             .put("tracks", tracksArr)
     }
 
     private fun parsePlaylistCard(obj: JSONObject): PersistedPlaylistCard? {
-        val title = obj.optString("title", "").ifBlank { "AI 推荐歌单" }
+        val title = obj.optString("title", "").ifBlank { "Aura 推荐歌单" }
         val description = obj.optString("description", "")
-        val filePath = obj.optString("filePath", "")
         val arr = obj.optJSONArray("tracks") ?: return null
         val tracks = buildList {
             for (i in 0 until arr.length()) {
@@ -285,48 +302,38 @@ class LocalDataStore(
             }
         }
         if (tracks.isEmpty()) return null
-        return PersistedPlaylistCard(title, description, tracks, filePath)
-    }
-
-    private fun readJsonObject(path: Path): JSONObject? {
-        if (!Files.exists(path)) return null
-        return runCatching {
-            val content = Files.readString(path, StandardCharsets.UTF_8)
-            if (content.isBlank()) null else JSONObject(content)
-        }.getOrNull()
-    }
-
-    private fun writeJsonAtomic(target: Path, content: String) {
-        Files.createDirectories(baseDir)
-        val tmp = target.resolveSibling("${target.fileName}.tmp")
-        Files.writeString(tmp, content, StandardCharsets.UTF_8)
-        runCatching {
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        }.onFailure {
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
-        }
+        return PersistedPlaylistCard(title, description, tracks)
     }
 
     companion object {
+        const val SCHEMA_VERSION = 1
         private const val MAX_LLM_HISTORY = 20
         private const val MAX_DISPLAY_HISTORY = 80
 
         fun newId(): String = UUID.randomUUID().toString()
 
         fun defaultDataDir(): Path {
-            val home = System.getProperty("user.home") ?: "."
+            val home = System.getProperty("user.home")?.takeIf { it.isNotBlank() } ?: "."
             return Paths.get(home, ".spw-ai-assistant")
         }
 
-        fun quickTemplates(): List<ApiPreset> = ApiProvider.entries.map { p ->
-            ApiPreset(
-                id = "tpl-${p.id}",
-                name = p.displayName,
-                providerId = p.id,
-                baseUrl = p.defaultBaseUrl,
-                apiKey = "",
-                model = p.defaultModel
-            )
+        internal fun readJsonObject(path: Path): JSONObject? {
+            if (!Files.exists(path)) return null
+            return runCatching {
+                val content = Files.readString(path, StandardCharsets.UTF_8)
+                if (content.isBlank()) null else JSONObject(content)
+            }.getOrNull()
+        }
+
+        internal fun writeJsonAtomic(target: Path, content: String) {
+            target.parent?.let { Files.createDirectories(it) }
+            val tmp = target.resolveSibling("${target.fileName}.tmp")
+            Files.writeString(tmp, content, StandardCharsets.UTF_8)
+            runCatching {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            }.onFailure {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
         }
     }
 }
