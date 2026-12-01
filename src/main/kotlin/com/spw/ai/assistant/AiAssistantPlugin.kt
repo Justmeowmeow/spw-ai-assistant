@@ -3,22 +3,17 @@
 
 package com.spw.ai.assistant
 
-import com.xuncorp.spw.workshop.api.ActionShortcut
 import com.xuncorp.spw.workshop.api.PluginContext
-import com.xuncorp.spw.workshop.api.PluginPermission
-import com.xuncorp.spw.workshop.api.PluginPermissionDeniedException
 import com.xuncorp.spw.workshop.api.SpwPlugin
 import com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.config.ConfigHelper
 import com.xuncorp.spw.workshop.api.config.ConfigManager
-import java.awt.event.KeyEvent
 import java.util.function.Consumer
 
 class AiAssistantPlugin(
     pluginContext: PluginContext
 ) : SpwPlugin(pluginContext) {
-    private val keyBindings = WorkshopApi.manager.keyBindingManager
     private var configManager: ConfigManager? = null
     private val configListener = Consumer<ConfigHelper> { config ->
         runCatching {
@@ -30,10 +25,11 @@ class AiAssistantPlugin(
 
     override fun start() {
         val libraryService = LibraryService()
-        val openAiClient = OpenAiClient(libraryService)
+        val chatGptAuthService = ChatGptAuthService()
+        val openAiClient = OpenAiClient(libraryService, chatGptAuthService::getValidAccessToken)
         val dataStore = LocalDataStore()
 
-        val controller = EmbeddedUiController(libraryService, openAiClient, dataStore)
+        val controller = EmbeddedUiController(libraryService, openAiClient, dataStore, chatGptAuthService)
         embeddedController = controller
 
         val hooks = EmbeddedUiHooks(controller = controller)
@@ -46,35 +42,16 @@ class AiAssistantPlugin(
             configManager = mgr
         }
 
-        if (WorkshopApi.manager.isPermissionGranted(PluginPermission.KEY_BINDINGS)) {
-            try {
-                keyBindings.register(
-                    actionId = ACTION_OPEN_ASSISTANT,
-                    title = "打开 Aura",
-                    defaultShortcut = ActionShortcut(
-                        KeyEvent.VK_A,
-                        ActionShortcut.CONTROL or ActionShortcut.ALT
-                    ),
-                    hasGlobal = false,
-                    handler = { openChatWindow() }
-                )
-            } catch (_: PluginPermissionDeniedException) {
-                // 保留插件其他功能，跳过快捷键注册
-            }
+        if (hooks.isEmbeddedActive) {
+            WorkshopApi.ui.toast("Aura 已启用", WorkshopApi.Ui.ToastType.Success)
+        } else {
+            WorkshopApi.ui.toast("请授予 Aura「修改应用行为与界面」权限以启用内嵌界面", WorkshopApi.Ui.ToastType.Warning)
         }
-
-        val modeHint = when {
-            hooks.isEmbeddedActive && (hooks.sidebarHookInstalled || hooks.topBarHookInstalled) -> "内嵌原生模式已启用"
-            hooks.isEmbeddedActive -> "内嵌页面已启用（按 Ctrl+Alt+A 呼出）"
-            else -> "请授予「修改应用行为与界面」权限以启用内嵌界面"
-        }
-        WorkshopApi.ui.toast("Aura 已启用：$modeHint", WorkshopApi.Ui.ToastType.Success)
     }
 
     override fun stop() {
         runCatching { configManager?.removeConfigChangeListener(configListener) }
         configManager = null
-        runCatching { keyBindings.unregister(actionId = ACTION_OPEN_ASSISTANT) }
         runCatching { embeddedHooks?.uninstall() }
         embeddedHooks = null
         runCatching { embeddedController?.dispose() }
@@ -83,28 +60,11 @@ class AiAssistantPlugin(
     }
 
     companion object {
-        private const val ACTION_OPEN_ASSISTANT = "open-ai-assistant"
-
         @Volatile
         private var embeddedController: EmbeddedUiController? = null
 
         @Volatile
         private var embeddedHooks: EmbeddedUiHooks? = null
-
-        @JvmStatic
-        @JvmName("openChatWindow")
-        fun openChatWindow() {
-            val hooks = embeddedHooks
-            val controller = embeddedController
-            if (hooks?.isEmbeddedActive == true && controller != null) {
-                controller.toggle()
-                return
-            }
-            WorkshopApi.ui.toast(
-                "请先授予 Aura「修改应用行为与界面」权限并重新启用插件",
-                WorkshopApi.Ui.ToastType.Warning
-            )
-        }
 
         @JvmStatic
         @JvmName("openPresetAndModelSettings")
@@ -138,31 +98,33 @@ class AiAssistantPlugin(
             WorkshopApi.ui.toast("正在检查更新...", WorkshopApi.Ui.ToastType.Success)
             Thread({
                 try {
-                    val conn = java.net.URI.create(LATEST_RELEASE_API).toURL().openConnection() as java.net.HttpURLConnection
+                    // 使用 GitHub Web /releases/latest 302 重定向获取最新版本号，避免未认证 api.github.com 60次/小时 403 限流
+                    val conn = java.net.URI.create(LATEST_RELEASE_WEB_URL).toURL().openConnection() as java.net.HttpURLConnection
                     conn.requestMethod = "GET"
+                    conn.instanceFollowRedirects = false
                     conn.connectTimeout = 10_000
                     conn.readTimeout = 10_000
-                    conn.setRequestProperty("Accept", "application/vnd.github+json")
-                    conn.setRequestProperty("User-Agent", "spw-ai-assistant/$CURRENT_VERSION")
+                    conn.setRequestProperty("User-Agent", "Aura-SPW/$CURRENT_VERSION")
 
                     val code = conn.responseCode
-                    if (code !in 200..299) {
-                        val msg = if (code == 404) {
-                            "当前尚未发布 GitHub Release（当前版本 $CURRENT_VERSION）"
-                        } else {
-                            "检查更新失败（HTTP $code）"
-                        }
-                        WorkshopApi.ui.toast(msg, WorkshopApi.Ui.ToastType.Warning)
+                    val location = conn.getHeaderField("Location").orEmpty().trim()
+                    conn.disconnect()
+
+                    val tag = extractTagFromReleaseLocation(location)
+                    if (code !in 300..399 && code !in 200..299) {
+                        WorkshopApi.ui.toast("检查更新失败（HTTP $code）", WorkshopApi.Ui.ToastType.Warning)
+                        return@Thread
+                    }
+                    if (tag.isBlank()) {
+                        WorkshopApi.ui.toast(
+                            "当前尚未发布 GitHub Release（当前版本 $CURRENT_VERSION）",
+                            WorkshopApi.Ui.ToastType.Warning
+                        )
                         return@Thread
                     }
 
-                    val body = conn.inputStream.bufferedReader(java.nio.charset.StandardCharsets.UTF_8).use { it.readText() }
-                    val obj = org.json.JSONObject(body)
-                    val tag = obj.optString("tag_name", "").trim()
-                    val htmlUrl = obj.optString("html_url", RELEASES_PAGE_URL).ifBlank { RELEASES_PAGE_URL }
-                    val latest = tag.removePrefix("v").removePrefix("V")
-
-                    if (latest.isEmpty() || latest.equals(CURRENT_VERSION, ignoreCase = true)) {
+                    val targetUrl = if (location.startsWith("http")) location else "$RELEASES_PAGE_URL/tag/$tag"
+                    if (!isRemoteNewer(tag, CURRENT_VERSION)) {
                         WorkshopApi.ui.toast("已是最新版本（$CURRENT_VERSION）", WorkshopApi.Ui.ToastType.Success)
                     } else {
                         WorkshopApi.ui.toast(
@@ -171,7 +133,7 @@ class AiAssistantPlugin(
                         )
                         runCatching {
                             if (java.awt.Desktop.isDesktopSupported()) {
-                                java.awt.Desktop.getDesktop().browse(java.net.URI(htmlUrl))
+                                java.awt.Desktop.getDesktop().browse(java.net.URI(targetUrl))
                             }
                         }
                     }
@@ -184,8 +146,49 @@ class AiAssistantPlugin(
             }, "spw-ai-update-check").apply { isDaemon = true }.start()
         }
 
-        private const val CURRENT_VERSION = "1.2.1"
-        private const val LATEST_RELEASE_API = "https://api.github.com/repos/Justmeowmeow/spw-ai-assistant/releases/latest"
+        internal fun extractTagFromReleaseLocation(location: String): String {
+            val marker = "/releases/tag/"
+            val idx = location.indexOf(marker)
+            if (idx < 0) return ""
+            return location.substring(idx + marker.length)
+                .substringBefore('?')
+                .substringBefore('#')
+                .trim()
+        }
+
+        internal fun isRemoteNewer(remoteTag: String, currentVersion: String): Boolean {
+            val r = parseSemVer(remoteTag)
+            val c = parseSemVer(currentVersion)
+            if (r == null || c == null) {
+                val rn = remoteTag.removePrefix("v").removePrefix("V").trim()
+                val cn = currentVersion.removePrefix("v").removePrefix("V").trim()
+                return rn.isNotEmpty() && !rn.equals(cn, ignoreCase = true)
+            }
+            for (i in 0 until 3) {
+                if (r.core[i] != c.core[i]) return r.core[i] > c.core[i]
+            }
+            // 同主次修订号时，正式版（无 pre-release）高于测试版（带 -beta 等）
+            return r.preRelease.isEmpty() && c.preRelease.isNotEmpty()
+        }
+
+        private data class SemVer(val core: IntArray, val preRelease: String)
+
+        private fun parseSemVer(raw: String): SemVer? {
+            val clean = raw.trim().removePrefix("v").removePrefix("V")
+            if (clean.isEmpty()) return null
+            val parts = clean.split('-', limit = 2)
+            val nums = parts[0].split('.').mapNotNull { it.toIntOrNull() }
+            if (nums.isEmpty()) return null
+            val core = intArrayOf(
+                nums.getOrElse(0) { 0 },
+                nums.getOrElse(1) { 0 },
+                nums.getOrElse(2) { 0 }
+            )
+            return SemVer(core, parts.getOrElse(1) { "" })
+        }
+
+        private const val CURRENT_VERSION = "1.2.2"
+        private const val LATEST_RELEASE_WEB_URL = "https://github.com/Justmeowmeow/spw-ai-assistant/releases/latest"
         private const val RELEASES_PAGE_URL = "https://github.com/Justmeowmeow/spw-ai-assistant/releases"
     }
 }

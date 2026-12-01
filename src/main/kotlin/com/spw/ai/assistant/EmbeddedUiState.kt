@@ -30,7 +30,8 @@ data class UiChatMessage(
 class EmbeddedUiController(
     private val libraryService: LibraryService,
     private val openAiClient: OpenAiClient,
-    private val dataStore: LocalDataStore
+    private val dataStore: LocalDataStore,
+    private val chatGptAuthService: ChatGptAuthService = ChatGptAuthService()
 ) {
     private val idGen = AtomicLong(1L)
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { r ->
@@ -100,6 +101,10 @@ class EmbeddedUiController(
         private set
     var settingsBusy by mutableStateOf(false)
         private set
+    var chatGptAuthState by mutableStateOf(ChatGptAuthState(extAgentHostId = ""))
+        private set
+    var chatGptAuthBusy by mutableStateOf(false)
+        private set
 
     init {
         // 遵循 SPW 插件性能指南：start() 运行在 UI 线程，避免在构造函数中同步读盘阻塞启动
@@ -108,6 +113,7 @@ class EmbeddedUiController(
                 val cfg = PluginConfig.load()
                 showSidebarEntry = cfg.showSidebarEntry
                 presetsState = dataStore.loadPresets(cfg)
+                chatGptAuthState = chatGptAuthService.loadState()
                 restorePersistedState()
             }
         }
@@ -138,6 +144,7 @@ class EmbeddedUiController(
         showSettingsOverlay = true
         auxExecutor.submit {
             runCatching {
+                chatGptAuthState = chatGptAuthService.loadState()
                 reloadPresetsAndHistory()
                 syncFromHostConfig()
             }
@@ -154,6 +161,7 @@ class EmbeddedUiController(
 
     fun dispose() {
         cancelledFlag.set(true)
+        chatGptAuthService.cancelPendingSignIn()
         openAiClient.cancelActiveConnection()
         currentTask?.cancel(true)
         executor.shutdownNow()
@@ -291,12 +299,79 @@ class EmbeddedUiController(
         settingsFeedbackTone = StatusTone.NORMAL
     }
 
+    fun signInWithChatGptAsync(onModelsLoaded: (List<String>) -> Unit = {}) {
+        if (chatGptAuthBusy) return
+        chatGptAuthBusy = true
+        setSettingsFeedback("正在打开浏览器进行 ChatGPT 授权...", StatusTone.NORMAL)
+        auxExecutor.submit {
+            try {
+                val newState = chatGptAuthService.signInInteractive(
+                    onStatus = { msg -> setSettingsFeedback(msg, StatusTone.NORMAL) }
+                )
+                chatGptAuthState = newState
+                setSettingsFeedback("已登录 ChatGPT（${newState.displayAccount()}），正在拉取可用模型...", StatusTone.SUCCESS)
+                val models = runCatching {
+                    openAiClient.fetchModels(
+                        AiSettings(
+                            providerId = ApiProvider.CHATGPT_SUBSCRIPTION.id,
+                            baseUrl = ApiProvider.CHATGPT_SUBSCRIPTION.defaultBaseUrl,
+                            apiKey = "",
+                            model = ApiProvider.CHATGPT_SUBSCRIPTION.defaultModel,
+                            systemPrompt = "",
+                            defaultPlaylistCount = PluginConfig.DEFAULT_COUNT
+                        )
+                    )
+                }.getOrDefault(emptyList())
+                if (models.isNotEmpty()) {
+                    availableModels = models
+                    onModelsLoaded(models)
+                    setSettingsFeedback(
+                        "已登录 ChatGPT（${newState.displayAccount()}），拉取到 ${models.size} 个可用模型",
+                        StatusTone.SUCCESS
+                    )
+                } else {
+                    setSettingsFeedback("已登录 ChatGPT（${newState.displayAccount()}）", StatusTone.SUCCESS)
+                }
+            } catch (t: Throwable) {
+                setSettingsFeedback(t.message ?: t.javaClass.simpleName, StatusTone.ERROR)
+            } finally {
+                chatGptAuthBusy = false
+            }
+        }
+    }
+
+    fun cancelChatGptSignIn() {
+        chatGptAuthService.cancelPendingSignIn()
+        chatGptAuthBusy = false
+        setSettingsFeedback("已取消 ChatGPT 登录", StatusTone.WARN)
+    }
+
+    fun signOutChatGpt() {
+        auxExecutor.submit {
+            chatGptAuthState = chatGptAuthService.signOut(resetClientRegistration = false)
+            availableModels = emptyList()
+            setSettingsFeedback("已退出 ChatGPT 订阅账号登录", StatusTone.NORMAL)
+        }
+    }
+
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty() || isBusy) return
 
         val settings = currentEffectiveSettings()
-        if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
+        if (settings.isChatGptSubscription()) {
+            val auth = chatGptAuthService.loadState()
+            chatGptAuthState = auth
+            if (!auth.isSignedIn()) {
+                appendMessage(
+                    "系统",
+                    "尚未登录 ChatGPT 订阅账号，请在「设置 → 模组管理 → Aura → 模型与预设管理」中选择「ChatGPT 订阅（OAuth）」并点击「使用 ChatGPT 登录」。",
+                    "system"
+                )
+                setStatus("请先登录 ChatGPT 订阅账号", StatusTone.WARN)
+                return
+            }
+        } else if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
             appendMessage(
                 "系统",
                 "尚未配置 API Key，请在「设置 → 模组管理 → Aura → 模型与预设管理」中填写你的接口信息（本地 Ollama 可免 Key）。",
@@ -500,7 +575,7 @@ class EmbeddedUiController(
                 "• 分析一下我的听歌品味\n" +
                 "• 聊聊我现在正在听的这首歌\n" +
                 "• 挑 15 首适合雨天 / 深夜 / 运动的歌（推荐完成后可直接一键加入播放队列并切换为列表循环播放）\n\n" +
-                "按 Ctrl+Alt+A 或点击入口可随时切换，点击左侧任意其他菜单将自动回到对应页面。",
+                "点击入口可随时切换，点击左侧任意其他菜单将自动回到对应页面。",
             "assistant"
         )
     }

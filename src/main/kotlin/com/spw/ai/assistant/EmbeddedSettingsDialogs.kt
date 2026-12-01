@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -185,6 +188,170 @@ internal fun ModelPickerSection(
 }
 
 @Composable
+internal fun ChatGptAuthCard(
+    authState: ChatGptAuthState,
+    authBusy: Boolean,
+    palette: SpwPalette,
+    onSignIn: () -> Unit,
+    onCancelSignIn: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val signedIn = authState.isSignedIn()
+    val cardBg = if (signedIn) {
+        palette.accentSoft
+    } else if (palette.isDark) {
+        palette.subtleBg
+    } else {
+        Color(0xFFF8FAFC)
+    }
+    val cardBorder = when {
+        authBusy -> palette.warn.copy(alpha = 0.45f)
+        signedIn -> palette.accentBorder
+        else -> palette.border
+    }
+
+    val badgeGradient = when {
+        signedIn -> listOf(Color(0xFF10A37F), Color(0xFF0D8A6A))
+        authBusy -> listOf(Color(0xFFF59E0B), Color(0xFFD97706))
+        else -> listOf(Color(0xFF10A37F), Color(0xFF1A7F64))
+    }
+
+    val pillText = when {
+        authBusy -> "授权中"
+        signedIn -> "已连接"
+        else -> "免 API Key"
+    }
+    val pillBg = when {
+        authBusy -> palette.warn.copy(alpha = 0.14f)
+        signedIn -> palette.success.copy(alpha = 0.14f)
+        else -> palette.accentSoft
+    }
+    val pillFg = when {
+        authBusy -> palette.warn
+        signedIn -> palette.success
+        else -> palette.accentText
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(cardBg)
+            .border(1.dp, cardBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Brush.linearGradient(colors = badgeGradient)),
+                contentAlignment = Alignment.Center
+            ) {
+                ChatGptLogoIcon(color = Color.White, size = 22.dp)
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    BasicText(
+                        text = when {
+                            authBusy -> "等待浏览器完成授权"
+                            signedIn -> authState.displayAccount()
+                            else -> "Sign in with ChatGPT"
+                        },
+                        style = TextStyle(
+                            fontFamily = palette.fontFamily,
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(pillBg)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        BasicText(
+                            text = pillText,
+                            style = TextStyle(
+                                fontFamily = palette.fontFamily,
+                                color = pillFg,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+                BasicText(
+                    text = when {
+                        authBusy -> "请在已打开的浏览器中确认授权，完成后自动返回"
+                        signedIn -> "已授权使用 ChatGPT 订阅额度（OpenAI Responses API）"
+                        else -> "官方 OAuth 登录，直接使用 ChatGPT Plus / Pro 订阅额度"
+                    },
+                    style = TextStyle(
+                        fontFamily = palette.fontFamily,
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(Modifier.width(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            when {
+                authBusy -> {
+                    GhostButton("取消", palette, onClick = onCancelSignIn)
+                }
+                signedIn -> {
+                    GhostButton("重新授权", palette, onClick = onSignIn)
+                    SoftTagButton(
+                        text = "退出",
+                        bg = palette.errorSoft,
+                        fg = palette.error,
+                        borderColor = null,
+                        onClick = onSignOut
+                    )
+                }
+                else -> {
+                    SoftTagButton(
+                        text = "使用 ChatGPT 登录",
+                        bg = palette.accent,
+                        fg = Color.White,
+                        borderColor = null,
+                        onClick = onSignIn
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
 internal fun UnsavedChangesConfirmDialog(
     palette: SpwPalette,
     onContinueEditing: () -> Unit,
@@ -259,3 +426,4 @@ internal fun UnsavedChangesConfirmDialog(
         }
     }
 }
+
