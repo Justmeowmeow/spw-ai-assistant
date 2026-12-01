@@ -27,15 +27,15 @@
         {
           "key": "ui.show_sidebar_entry",
           "type": "switch",
-          "title": "在左侧栏显示 AI 音乐助手入口",
-          "summary": "开启后在左侧栏显示“AI 音乐助手”，关闭后显示顶部图标。默认开启；保存后自动切换。",
+          "title": "在左侧栏显示 Aura 入口",
+          "summary": "开启后在左侧栏显示“Aura”，关闭后显示顶部图标。默认开启；保存后自动切换。",
           "default_value": true
         },
         {
           "key": "playback.auto_list_loop",
           "type": "switch",
           "title": "播放推荐歌单时自动切换为列表循环",
-          "summary": "开启后，点击「立即播放」载入 AI 推荐歌单时自动切换为列表循环；关闭则保持当前播放模式。默认开启。",
+          "summary": "开启后，点击「立即播放」载入 Aura 推荐歌单时自动切换为列表循环；关闭则保持当前播放模式。默认开启。",
           "default_value": true
         },
         {
@@ -48,15 +48,15 @@
         },
         {
           "type": "button",
-          "title": "打开 AI 音乐助手",
-          "summary": "切换到 AI 音乐助手界面（也可点击入口或按快捷键 Ctrl+Alt+A）",
+          "title": "打开 Aura",
+          "summary": "切换到 Aura 界面（也可点击入口或按快捷键 Ctrl+Alt+A）",
           "arrow_type": "none",
           "on_click": "com.spw.ai.assistant.AiAssistantPlugin.openChatWindow"
         },
         {
           "type": "button",
           "title": "检查更新",
-          "summary": "当前版本 1.2.0-beta.1 · 检查 GitHub Releases 最新版本",
+          "summary": "当前版本 1.2.1 · 检查 GitHub Releases 最新版本",
           "arrow_type": "link",
           "on_click": "com.spw.ai.assistant.AiAssistantPlugin.checkForUpdates"
         }

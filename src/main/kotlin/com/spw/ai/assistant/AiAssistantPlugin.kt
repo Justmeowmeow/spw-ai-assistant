@@ -50,7 +50,7 @@ class AiAssistantPlugin(
             try {
                 keyBindings.register(
                     actionId = ACTION_OPEN_ASSISTANT,
-                    title = "打开 AI 音乐助手",
+                    title = "打开 Aura",
                     defaultShortcut = ActionShortcut(
                         KeyEvent.VK_A,
                         ActionShortcut.CONTROL or ActionShortcut.ALT
@@ -68,7 +68,7 @@ class AiAssistantPlugin(
             hooks.isEmbeddedActive -> "内嵌页面已启用（按 Ctrl+Alt+A 呼出）"
             else -> "请授予「修改应用行为与界面」权限以启用内嵌界面"
         }
-        WorkshopApi.ui.toast("AI 音乐助手已启用：$modeHint", WorkshopApi.Ui.ToastType.Success)
+        WorkshopApi.ui.toast("Aura 已启用：$modeHint", WorkshopApi.Ui.ToastType.Success)
     }
 
     override fun stop() {
@@ -101,7 +101,7 @@ class AiAssistantPlugin(
                 return
             }
             WorkshopApi.ui.toast(
-                "请先授予 AI 音乐助手「修改应用行为与界面」权限并重新启用插件",
+                "请先授予 Aura「修改应用行为与界面」权限并重新启用插件",
                 WorkshopApi.Ui.ToastType.Warning
             )
         }
@@ -116,7 +116,7 @@ class AiAssistantPlugin(
                 return
             }
             WorkshopApi.ui.toast(
-                "请先授予 AI 音乐助手「修改应用行为与界面」权限并重新启用插件",
+                "请先授予 Aura「修改应用行为与界面」权限并重新启用插件",
                 WorkshopApi.Ui.ToastType.Warning
             )
         }
@@ -126,7 +126,7 @@ class AiAssistantPlugin(
         fun testApiConnection() {
             val controller = embeddedController
             if (controller == null) {
-                WorkshopApi.ui.toast("AI 音乐助手尚未启动，请确认插件已启用", WorkshopApi.Ui.ToastType.Warning)
+                WorkshopApi.ui.toast("Aura 尚未启动，请确认插件已启用", WorkshopApi.Ui.ToastType.Warning)
                 return
             }
             controller.testConnectionFromHostSettings()
@@ -184,7 +184,7 @@ class AiAssistantPlugin(
             }, "spw-ai-update-check").apply { isDaemon = true }.start()
         }
 
-        private const val CURRENT_VERSION = "1.2.0-beta.1"
+        private const val CURRENT_VERSION = "1.2.1"
         private const val LATEST_RELEASE_API = "https://api.github.com/repos/Justmeowmeow/spw-ai-assistant/releases/latest"
         private const val RELEASES_PAGE_URL = "https://github.com/Justmeowmeow/spw-ai-assistant/releases"
     }

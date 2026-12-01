@@ -195,7 +195,7 @@ class EmbeddedUiHooks(
             }
         }
 
-        // 2b. 顶部标题栏图标入口 Hook（当「在左侧栏显示 AI 音乐助手入口」关闭时显示）
+        // 2b. 顶部标题栏图标入口 Hook（当「在左侧栏显示 Aura 入口」关闭时显示）
         runCatching {
             registrar.afterComposable(
                 className = DEBUG_CAPTION_BUTTON_CLASS,
@@ -258,7 +258,7 @@ class EmbeddedUiHooks(
             ) {
                 before { param ->
                     val aiOpen = controller.isOpen
-                    if (aiOpen && param.args.size >= 2 && param.args[0] == true) {
+                    if (aiOpen && !bypassSidebarStyleMask && param.args.size >= 2 && param.args[0] == true) {
                         if (param.args[1] != true) {
                             param.setResult(16L) // Color.Unspecified
                         } else {
@@ -326,6 +326,9 @@ class EmbeddedUiHooks(
     companion object {
         @Volatile
         internal var isSelfNavigationDispatching: Boolean = false
+
+        @Volatile
+        internal var bypassSidebarStyleMask: Boolean = false
 
         // SPW 1.19.3.0 Hook 目标签名
         private const val APP_NAVIGATION_CLASS = "com.xuncorp.voxzen.ui.navigation.AppNavigationKt"

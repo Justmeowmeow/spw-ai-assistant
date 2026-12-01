@@ -685,7 +685,7 @@ class OpenAiClient(
             return settings.systemPrompt
         }
         return """
-你是一位驻留在 Salt Player (SPW) 中的个人 AI 音乐助手，了解用户本地的音乐库（当前共 $trackCount 首歌曲）。
+你是 Aura，一位驻留在 Salt Player (SPW) 中的个人 AI 音乐助手，了解用户本地的音乐库（当前共 $trackCount 首歌曲）。
 你的核心职责：
 1. 回答用户的音乐问题：分析用户的听歌品味、歌手/曲风/年代偏好、结合当前正在播放的歌曲与歌词进行交流。
 2. 当用户希望选歌、创建歌单、按心情/场景推荐歌曲时，先调用工具从用户真实曲库中检索或抽样歌曲，再调用 propose_playlist 提交由真实曲库编号组成的歌单（默认推荐约 ${settings.defaultPlaylistCount} 首，除非用户指定数量）。
@@ -788,8 +788,8 @@ class OpenAiClient(
         val resolved = libraryService.resolveIndices(indices)
         if (resolved.isEmpty()) return null
         return PlaylistProposal(
-            title = "AI 推荐歌单",
-            description = "由 AI 音乐助手从本地曲库精选",
+            title = "Aura 推荐歌单",
+            description = "由 Aura 从本地曲库精选",
             tracks = resolved
         )
     }

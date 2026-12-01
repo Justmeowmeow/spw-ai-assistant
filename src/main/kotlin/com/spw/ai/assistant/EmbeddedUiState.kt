@@ -299,7 +299,7 @@ class EmbeddedUiController(
         if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
             appendMessage(
                 "系统",
-                "尚未配置 API Key，请在「设置 → 模组管理 → AI 音乐助手 → 模型与预设管理」中填写你的接口信息（本地 Ollama 可免 Key）。",
+                "尚未配置 API Key，请在「设置 → 模组管理 → Aura → 模型与预设管理」中填写你的接口信息（本地 Ollama 可免 Key）。",
                 "system"
             )
             setStatus("请先配置 API Key", StatusTone.WARN)
@@ -332,7 +332,7 @@ class EmbeddedUiController(
                                 messages.add(
                                     UiChatMessage(
                                         id = idGen.getAndIncrement(),
-                                        sender = "AI 音乐助手",
+                                        sender = "Aura",
                                         content = snapshot,
                                         role = "assistant"
                                     )
@@ -359,7 +359,7 @@ class EmbeddedUiController(
                     messages.add(
                         UiChatMessage(
                             id = idGen.getAndIncrement(),
-                            sender = "AI 音乐助手",
+                            sender = "Aura",
                             content = reply.text,
                             role = "assistant",
                             playlistCard = playlistCard
@@ -449,7 +449,7 @@ class EmbeddedUiController(
 
     private fun buildPlaylistCard(proposal: PlaylistProposal): PersistedPlaylistCard? {
         if (proposal.tracks.isEmpty()) return null
-        val title = proposal.title.trim().ifEmpty { "AI 推荐歌单" }
+        val title = proposal.title.trim().ifEmpty { "Aura 推荐歌单" }
         val savedTracks = proposal.tracks.map { SavedPlaylistTrack.fromMediaItem(it.item) }
         return PersistedPlaylistCard(
             title = title,
@@ -494,8 +494,8 @@ class EmbeddedUiController(
 
     private fun appendWelcomeMessage() {
         appendMessage(
-            "AI 音乐助手",
-            "你好！我已内嵌在 Salt Player 中，可直接读取你的本地曲库与当前播放歌曲。\n" +
+            "Aura",
+            "你好！我是 Aura，已内嵌在 Salt Player 中，可直接读取你的本地曲库与当前播放歌曲。\n" +
                 "你可以问我：\n" +
                 "• 分析一下我的听歌品味\n" +
                 "• 聊聊我现在正在听的这首歌\n" +
