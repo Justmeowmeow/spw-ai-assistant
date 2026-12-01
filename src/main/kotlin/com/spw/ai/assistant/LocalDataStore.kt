@@ -7,8 +7,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 data class ApiPreset(
@@ -31,10 +29,18 @@ data class PresetsState(
         presets.firstOrNull { it.id == activePresetId } ?: presets.first()
 }
 
+data class PersistedPlaylistCard(
+    val title: String,
+    val description: String,
+    val tracks: List<SavedPlaylistTrack>,
+    val filePath: String = ""
+)
+
 data class ChatDisplayMessage(
     val sender: String,
     val content: String,
-    val role: String // "user" | "assistant" | "system" | "error"
+    val role: String, // "user" | "assistant" | "system" | "error"
+    val playlistCard: PersistedPlaylistCard? = null
 )
 
 data class PersistedChatState(
@@ -42,22 +48,11 @@ data class PersistedChatState(
     val displayMessages: List<ChatDisplayMessage>
 )
 
-data class ExportHistoryRecord(
-    val id: String,
-    val title: String,
-    val trackCount: Int,
-    val filePath: String,
-    val exportedAt: String
-)
-
 class LocalDataStore(
     private val baseDir: Path = defaultDataDir()
 ) {
     private val presetsFile: Path get() = baseDir.resolve("presets.json")
     private val chatHistoryFile: Path get() = baseDir.resolve("chat_history.json")
-    private val exportHistoryFile: Path get() = baseDir.resolve("export_history.json")
-
-    private val displayTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
     // -------------------- API Presets --------------------
 
@@ -193,8 +188,10 @@ class LocalDataStore(
                     val sender = m.optString("sender", "")
                     val content = m.optString("content", "")
                     val role = m.optString("role", "system")
+                    val cardObj = m.optJSONObject("playlistCard")
+                    val playlistCard = cardObj?.let { parsePlaylistCard(it) }
                     if (sender.isNotBlank() && content.isNotBlank()) {
-                        add(ChatDisplayMessage(sender, content, role))
+                        add(ChatDisplayMessage(sender, content, role, playlistCard))
                     }
                 }
             }
@@ -221,12 +218,14 @@ class LocalDataStore(
 
         val dispArr = JSONArray()
         for (m in trimmedDisplay) {
-            dispArr.put(
-                JSONObject()
-                    .put("sender", m.sender)
-                    .put("content", m.content)
-                    .put("role", m.role)
-            )
+            val item = JSONObject()
+                .put("sender", m.sender)
+                .put("content", m.content)
+                .put("role", m.role)
+            m.playlistCard?.let { card ->
+                item.put("playlistCard", serializePlaylistCard(card))
+            }
+            dispArr.put(item)
         }
 
         val root = JSONObject()
@@ -239,66 +238,55 @@ class LocalDataStore(
         runCatching { Files.deleteIfExists(chatHistoryFile) }
     }
 
-    // -------------------- Export History --------------------
+    // -------------------- IO Helpers --------------------
 
-    fun loadExportHistory(): List<ExportHistoryRecord> {
-        val obj = readJsonObject(exportHistoryFile) ?: return emptyList()
-        val arr = obj.optJSONArray("records") ?: return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val r = arr.optJSONObject(i) ?: continue
-                val id = r.optString("id", "").ifBlank { newId() }
-                val title = r.optString("title", "AI 推荐歌单")
-                val trackCount = r.optInt("trackCount", 0)
-                val filePath = r.optString("filePath", "")
-                val exportedAt = r.optString("exportedAt", "")
-                if (filePath.isNotBlank()) {
-                    add(ExportHistoryRecord(id, title, trackCount, filePath, exportedAt))
-                }
-            }
-        }
-    }
-
-    fun addExportRecord(title: String, trackCount: Int, file: Path): ExportHistoryRecord {
-        val record = ExportHistoryRecord(
-            id = newId(),
-            title = title,
-            trackCount = trackCount,
-            filePath = file.toAbsolutePath().toString(),
-            exportedAt = LocalDateTime.now().format(displayTimeFormatter)
-        )
-        val updated = (listOf(record) + loadExportHistory()).take(MAX_EXPORT_HISTORY)
-        saveExportHistory(updated)
-        return record
-    }
-
-    fun deleteExportRecord(recordId: String): List<ExportHistoryRecord> {
-        val updated = loadExportHistory().filterNot { it.id == recordId }
-        saveExportHistory(updated)
-        return updated
-    }
-
-    fun clearExportHistory() {
-        runCatching { Files.deleteIfExists(exportHistoryFile) }
-    }
-
-    private fun saveExportHistory(records: List<ExportHistoryRecord>) {
-        val arr = JSONArray()
-        for (r in records) {
-            arr.put(
+    private fun serializePlaylistCard(card: PersistedPlaylistCard): JSONObject {
+        val tracksArr = JSONArray()
+        for (t in card.tracks) {
+            tracksArr.put(
                 JSONObject()
-                    .put("id", r.id)
-                    .put("title", r.title)
-                    .put("trackCount", r.trackCount)
-                    .put("filePath", r.filePath)
-                    .put("exportedAt", r.exportedAt)
+                    .put("id", t.id)
+                    .put("title", t.title)
+                    .put("artist", t.artist)
+                    .put("album", t.album)
+                    .put("albumArtist", t.albumArtist)
+                    .put("path", t.path)
+                    .put("isFavorite", t.isFavorite)
             )
         }
-        val root = JSONObject().put("records", arr)
-        writeJsonAtomic(exportHistoryFile, root.toString(2))
+        return JSONObject()
+            .put("title", card.title)
+            .put("description", card.description)
+            .put("filePath", card.filePath)
+            .put("tracks", tracksArr)
     }
 
-    // -------------------- IO Helpers --------------------
+    private fun parsePlaylistCard(obj: JSONObject): PersistedPlaylistCard? {
+        val title = obj.optString("title", "").ifBlank { "AI 推荐歌单" }
+        val description = obj.optString("description", "")
+        val filePath = obj.optString("filePath", "")
+        val arr = obj.optJSONArray("tracks") ?: return null
+        val tracks = buildList {
+            for (i in 0 until arr.length()) {
+                val t = arr.optJSONObject(i) ?: continue
+                val path = t.optString("path", "")
+                if (path.isBlank()) continue
+                add(
+                    SavedPlaylistTrack(
+                        id = t.optString("id", ""),
+                        title = t.optString("title", ""),
+                        artist = t.optString("artist", ""),
+                        album = t.optString("album", ""),
+                        albumArtist = t.optString("albumArtist", ""),
+                        path = path,
+                        isFavorite = t.optBoolean("isFavorite", false)
+                    )
+                )
+            }
+        }
+        if (tracks.isEmpty()) return null
+        return PersistedPlaylistCard(title, description, tracks, filePath)
+    }
 
     private fun readJsonObject(path: Path): JSONObject? {
         if (!Files.exists(path)) return null
@@ -322,7 +310,6 @@ class LocalDataStore(
     companion object {
         private const val MAX_LLM_HISTORY = 20
         private const val MAX_DISPLAY_HISTORY = 80
-        private const val MAX_EXPORT_HISTORY = 50
 
         fun newId(): String = UUID.randomUUID().toString()
 

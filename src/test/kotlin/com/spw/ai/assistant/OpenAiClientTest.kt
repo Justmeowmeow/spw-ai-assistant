@@ -53,7 +53,6 @@ class OpenAiClientTest {
             apiKey = "sk-123",
             model = "deepseek-chat",
             systemPrompt = "",
-            exportDir = "",
             defaultPlaylistCount = 15
         )
         assertEquals("https://api.deepseek.com/v1", deepseek.effectiveBaseUrl())
@@ -65,7 +64,6 @@ class OpenAiClientTest {
             apiKey = "",
             model = "qwen2.5:7b",
             systemPrompt = "",
-            exportDir = "",
             defaultPlaylistCount = 15
         )
         assertEquals("http://localhost:11434/v1", ollama.effectiveBaseUrl())

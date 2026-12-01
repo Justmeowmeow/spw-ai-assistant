@@ -18,7 +18,6 @@ class LocalDataStoreTest {
                 apiKey = "sk-test",
                 model = "gpt-4o-mini",
                 systemPrompt = "",
-                exportDir = "",
                 defaultPlaylistCount = 15
             )
 
@@ -77,30 +76,6 @@ class LocalDataStoreTest {
             val empty = store.loadChatState()
             assertTrue(empty.llmHistory.isEmpty())
             assertTrue(empty.displayMessages.isEmpty())
-        } finally {
-            dir.toFile().deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `export history records newest first and supports deletion`() {
-        val dir = Files.createTempDirectory("spw-store-export")
-        try {
-            val store = LocalDataStore(dir)
-            val rec1 = store.addExportRecord("深夜歌单", 12, dir.resolve("a.m3u8"))
-            val rec2 = store.addExportRecord("运动歌单", 20, dir.resolve("b.m3u8"))
-
-            val list = store.loadExportHistory()
-            assertEquals(2, list.size)
-            assertEquals(rec2.id, list[0].id)
-            assertEquals(rec1.id, list[1].id)
-
-            val afterDelete = store.deleteExportRecord(rec2.id)
-            assertEquals(1, afterDelete.size)
-            assertEquals("深夜歌单", afterDelete[0].title)
-
-            store.clearExportHistory()
-            assertTrue(store.loadExportHistory().isEmpty())
         } finally {
             dir.toFile().deleteRecursively()
         }

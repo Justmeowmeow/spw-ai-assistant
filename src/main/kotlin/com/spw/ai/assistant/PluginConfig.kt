@@ -6,8 +6,6 @@ import com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.config.ConfigHelper
 import java.net.URI
-import java.nio.file.Path
-import java.nio.file.Paths
 
 enum class ApiProvider(
     val id: String,
@@ -49,8 +47,9 @@ data class AiSettings(
     val apiKey: String,
     val model: String,
     val systemPrompt: String,
-    val exportDir: String,
-    val defaultPlaylistCount: Int
+    val defaultPlaylistCount: Int,
+    val showSidebarEntry: Boolean = true,
+    val autoSwitchToListLoop: Boolean = true
 ) {
     val provider: ApiProvider
         get() = ApiProvider.fromId(providerId) ?: ApiProvider.inferFromBaseUrl(baseUrl)
@@ -62,15 +61,6 @@ data class AiSettings(
         } else {
             baseUrl.trim().ifEmpty { PluginConfig.DEFAULT_BASE_URL }
         }
-    }
-
-    fun resolveExportDir(): Path {
-        val trimmed = exportDir.trim()
-        if (trimmed.isNotEmpty()) {
-            return Paths.get(trimmed)
-        }
-        val home = System.getProperty("user.home") ?: "."
-        return Paths.get(home, "Music", "SPW-AI-Playlists")
     }
 
     fun requiresApiKey(): Boolean {
@@ -85,8 +75,9 @@ object PluginConfig {
     private const val KEY_API_KEY = "api.key"
     private const val KEY_MODEL = "api.model"
     private const val KEY_SYSTEM_PROMPT = "api.system_prompt"
-    private const val KEY_EXPORT_DIR = "playlist.export_dir"
     private const val KEY_DEFAULT_COUNT = "playlist.default_count"
+    const val KEY_SHOW_SIDEBAR_ENTRY = "ui.show_sidebar_entry"
+    const val KEY_AUTO_LIST_LOOP = "playback.auto_list_loop"
 
     const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
     const val DEFAULT_MODEL = "deepseek-chat"
@@ -94,6 +85,18 @@ object PluginConfig {
 
     @Volatile
     private var configHelper: ConfigHelper? = null
+
+    fun clearCache() {
+        configHelper = null
+    }
+
+    fun isSidebarEntryEnabled(): Boolean {
+        return runCatching {
+            val h = helper()
+            h.reload()
+            h.get(KEY_SHOW_SIDEBAR_ENTRY, true)
+        }.getOrDefault(true)
+    }
 
     private fun helper(): ConfigHelper {
         val existing = configHelper
@@ -131,6 +134,8 @@ object PluginConfig {
             rawBaseUrl.ifEmpty { DEFAULT_BASE_URL }
         }
         val resolvedModel = h.get(KEY_MODEL, "").trim().ifEmpty { provider.defaultModel }
+        val showSidebar = runCatching { h.get(KEY_SHOW_SIDEBAR_ENTRY, true) }.getOrDefault(true)
+        val autoListLoop = runCatching { h.get(KEY_AUTO_LIST_LOOP, true) }.getOrDefault(true)
 
         return AiSettings(
             providerId = provider.id,
@@ -138,8 +143,9 @@ object PluginConfig {
             apiKey = h.get(KEY_API_KEY, "").trim(),
             model = resolvedModel,
             systemPrompt = h.get(KEY_SYSTEM_PROMPT, "").trim(),
-            exportDir = h.get(KEY_EXPORT_DIR, "").trim(),
-            defaultPlaylistCount = count
+            defaultPlaylistCount = count,
+            showSidebarEntry = showSidebar,
+            autoSwitchToListLoop = autoListLoop
         )
     }
 
@@ -151,8 +157,9 @@ object PluginConfig {
         h.set(KEY_API_KEY, settings.apiKey.trim())
         h.set(KEY_MODEL, settings.model.trim().ifEmpty { p.defaultModel })
         h.set(KEY_SYSTEM_PROMPT, settings.systemPrompt.trim())
-        h.set(KEY_EXPORT_DIR, settings.exportDir.trim())
         h.set(KEY_DEFAULT_COUNT, settings.defaultPlaylistCount.toDouble())
+        h.set(KEY_SHOW_SIDEBAR_ENTRY, settings.showSidebarEntry)
+        h.set(KEY_AUTO_LIST_LOOP, settings.autoSwitchToListLoop)
         return h.save()
     }
 
