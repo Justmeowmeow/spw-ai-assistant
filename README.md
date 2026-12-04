@@ -3,7 +3,9 @@
 [![Release](https://img.shields.io/github/v/release/Justmeowmeow/spw-ai-assistant?include_prereleases&style=flat-square)](https://github.com/Justmeowmeow/spw-ai-assistant/releases)
 [![License](https://img.shields.io/github/license/Justmeowmeow/spw-ai-assistant?style=flat-square)](LICENSE)
 
-**Aura** 是一款基于 [spw-workshop-api](https://github.com/Moriafly/spw-workshop-api) 开发的 Salt Player for Windows AI 音乐助手插件。v1.4.0 使用 Workshop API `0.1.0-dev25`、Compose Multiplatform `1.13.0`，针对当前 SPW `1.20.0` 发行包适配，离线兼容门禁已通过，实机交互待验收；具体宿主归档与验证范围见[发布验证记录](docs/RELEASE-VERIFICATION-1.4.0.md)。原生内嵌于 Salt Player 界面中，支持自定义 OpenAI 兼容 API 与多组预设管理、SSE 流式对话与 Markdown（含表格）渲染，结合本地曲库进行音乐品味分析与智能选歌，并支持一键将推荐歌单载入 SPW 当前播放队列开播。
+**Aura** 是融入 Salt Player for Windows 的 AI 音乐助理，让你用自然语言探索音乐、控制播放和管理本地曲库。它把音乐推荐、歌单整理、标签与封面编辑、文件管理和定时操作带入对话，也能通过 CLI / MCP 与外部 AI 助手协作。
+
+v1.4.0 面向 SPW `1.20.0` 适配，已通过离线兼容检查，实机交互待验收。具体适配范围见[发布验证记录](docs/RELEASE-VERIFICATION-1.4.0.md)。
 
 ## 功能特性
 
