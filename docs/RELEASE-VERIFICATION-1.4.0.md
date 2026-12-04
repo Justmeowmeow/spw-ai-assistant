@@ -24,6 +24,7 @@
 - Windows CI 显式使用 `-C link-self-contained=yes`，使用 Rust 随附的 CRT 对象与系统导入库，避免 runner 环境探测导致链接时缺少 `crt2.o` / 系统库。
 - `gradlew test plugin -PrequireNativeCli=true --no-daemon`：18 个 JVM 套件、200 项测试，失败、错误、跳过均为 0；宿主符号校验器的合法契约及 18 个失败夹具通过。
 - CLI/MCP：26 项合同测试通过。
+- CI 定时工具回归显式注入离线元数据响应，避免真实 iTunes / 网易云请求超过测试的 3 秒等待期限；仍核对两个来源都被调用。
 - `verify-abi.ps1 -RequireHost`：直接 Compose / Workshop API / Skia 缺失 0，禁止 JRE 调用 0；208 项集中宿主契约失败 0、跳过 0。
 - 使用独立 ClassLoader 加载真实宿主类，在虚构对象上验证 6 个媒体 getter、实际泛型队列包装与 7 个播放枚举值通过，没有加载实际用户曲库或执行播放器写操作。
 - 从真实宿主字节码提取 Room 建表 SQL，在内存 SQLite 中核对歌单曲目关联、已移除过滤、计数、文件夹与听歌行为查询。

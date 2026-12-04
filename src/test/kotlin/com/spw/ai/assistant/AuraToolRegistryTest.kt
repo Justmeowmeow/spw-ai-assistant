@@ -660,7 +660,13 @@ class AuraToolRegistryTest {
             "organize_track_files", "manage_playlist_content", "track_cover"), cases.keys)
         TimerFixture().use { f ->
             val host = FakeAuraHostActions()
-            val registry = AuraToolRegistry(library, host, f.actions, f.timer)
+            var metadataRequests = 0
+            val metadataSources = MetadataSourceClient { _, form, _ ->
+                metadataRequests++
+                if (form == null) JSONObject().put("results", JSONArray())
+                else JSONObject().put("code", 200).put("result", JSONObject().put("songCount", 0))
+            }
+            val registry = AuraToolRegistry(library, host, f.actions, f.timer, metadataSources)
             cases.entries.forEachIndexed { index, (name, args) ->
                 val before = host.effectCount()
                 val staged = registry.executeDirect("timer", scheduled(name, args))
@@ -673,6 +679,7 @@ class AuraToolRegistryTest {
                 assertTrue(done.ok, "$name: ${done.message}")
                 if (name == "propose_playlist") assertNotNull(done.proposal)
             }
+            assertEquals(2, metadataRequests)
         }
     }
 
