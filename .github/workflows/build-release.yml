@@ -43,6 +43,8 @@ jobs:
           rustup default 1.100.1-x86_64-pc-windows-gnu
 
       - name: Check and build native CLI
+        env:
+          RUSTFLAGS: -C link-self-contained=yes
         run: |
           $sysroot = rustc --print sysroot
           $env:PATH = "$sysroot/lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained;" + $env:PATH

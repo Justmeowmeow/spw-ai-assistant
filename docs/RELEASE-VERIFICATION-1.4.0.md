@@ -21,6 +21,7 @@
 ## 本地验证结果
 
 - Rust 1.100.1 / Windows x64 GNU：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo build --release --locked` 通过。
+- Windows CI 显式使用 `-C link-self-contained=yes`，使用 Rust 随附的 CRT 对象与系统导入库，避免 runner 环境探测导致链接时缺少 `crt2.o` / 系统库。
 - `gradlew test plugin -PrequireNativeCli=true --no-daemon`：18 个 JVM 套件、200 项测试，失败、错误、跳过均为 0；宿主符号校验器的合法契约及 18 个失败夹具通过。
 - CLI/MCP：26 项合同测试通过。
 - `verify-abi.ps1 -RequireHost`：直接 Compose / Workshop API / Skia 缺失 0，禁止 JRE 调用 0；208 项集中宿主契约失败 0、跳过 0。
