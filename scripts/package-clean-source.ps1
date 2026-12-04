@@ -1,4 +1,7 @@
-param([string]$OutDir = "")
+param(
+    [string]$OutDir = "",
+    [switch]$IncludeDevelopmentDocs
+)
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -17,6 +20,9 @@ function Add-SourceFiles([string]$Directory) {
     foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
         if ($item.PSIsContainer -and $excludeDirs -contains $item.Name) { continue }
         if (-not $item.PSIsContainer -and (($excludeNames -contains $item.Name) -or ($excludeExts -contains $item.Extension.ToLowerInvariant()))) { continue }
+        $relative = $item.FullName.Substring($repoRoot.Length).TrimStart('\', '/').Replace('\', '/')
+        if (-not $IncludeDevelopmentDocs -and -not $item.PSIsContainer -and
+            ($relative -in @('AGENTS.md', 'CHANGELOG.md') -or $relative -match '^docs/[^/]+\.md$')) { continue }
         if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw "源码包不接受联接或符号链接：$($item.Name)" }
         if ($item.PSIsContainer) { Add-SourceFiles $item.FullName } else { $files.Add($item) }
     }

@@ -22,11 +22,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare release notes from CHANGELOG
+      - name: Prepare notes from GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-        run: ./scripts/extract-release-notes.ps1 -Tag $env:RELEASE_TAG
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/extract-release-notes.ps1 -Tag $env:RELEASE_TAG -FromGitHub
 
       - name: Set up JDK 25
         uses: actions/setup-java@v4

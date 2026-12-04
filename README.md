@@ -5,7 +5,7 @@
 
 **Aura** 是融入 Salt Player for Windows 的 AI 音乐助理，让你用自然语言探索音乐、控制播放和管理本地曲库。它把音乐推荐、歌单整理、标签与封面编辑、文件管理和定时操作带入对话，也能通过 CLI / MCP 与外部 AI 助手协作。
 
-v1.4.0 面向 SPW `1.20.0` 适配，已通过离线兼容检查，实机交互待验收。具体适配范围见[发布验证记录](docs/RELEASE-VERIFICATION-1.4.0.md)。
+v1.4.0 面向 SPW `1.20.0` 适配，已通过离线兼容检查，实机交互待验收。
 
 ## 功能特性
 
@@ -36,12 +36,26 @@ v1.4.0 面向 SPW `1.20.0` 适配，已通过离线兼容检查，实机交互�
 - `class-transform`：用于在 Salt Player 原生界面中嵌入左侧栏 / 顶部标题栏入口与主对话页面，并联动路由切换与播放队列载入。
 - **隐私与密钥安全**：插件不内置任何第三方中转服务器，仅在你主动提问时将必要的曲库统计或检索结果发送至你配置的 API 地址；API Key、多组预设与对话历史仅保存在本机用户目录（`~/.spw-ai-assistant/` 与 SPW 插件数据目录）中，请勿将本地配置文件公开分享。
 
-SPW 功能的工具覆盖现状、待接入优先级与工作量评估见 [工具覆盖评估](docs/SPW-TOOL-COVERAGE-2026-12-04.md)。
-
 ## 开源协议
 
 当前含在线元数据查询的组合版本按 [GPL-3.0-only](LICENSE) 分发；原 Aura 的 [Apache-2.0 许可](LICENSE-APACHE-2.0) 保留。改编来源、版权与修改说明见 [第三方声明](THIRD_PARTY_NOTICES.md)。分发本版本插件时请同时提供本版本的完整对应源码。
 
-### 原生客户端与当前架构检查
+## CLI / MCP 接入
 
-Aura CLI/MCP 现以 Rust 原生程序交付，无需 Python 运行时；插件 UI、宿主桥和业务工具继续使用 Kotlin/JVM。接入与构建见 `cli/README.md`，本轮字体、UI、架构取舍及验证见 `docs/UI-ARCHITECTURE-RUST-2026-12-04.md`。发布先构建客户端，再执行 `gradlew test plugin -PrequireNativeCli=true`；GPL 对应源码与客户端 ZIP 随插件一并提供。
+Windows 原生客户端无需安装 Python，接入方式见 [CLI / MCP 使用说明](cli/README.md)。
+
+<details>
+<summary>从源码构建</summary>
+
+构建环境：JDK 25、Rust 1.100.1（Windows x64 GNU）。使用仓库自带的 Gradle Wrapper，依赖由 Gradle 与 Cargo 下载。
+
+```powershell
+cargo build --manifest-path cli/Cargo.toml --release --locked
+.\gradlew.bat test plugin -PrequireNativeCli=true --no-daemon
+```
+
+插件输出到 `build/libs/`，原生客户端输出到 `cli/target/release/aura.exe`。修改宿主桥接或界面后，还需对实际 SPW 归档运行 `scripts/verify-abi.ps1 -RequireHost -SpwHostArchive <宿主归档路径>`；公开 CI 不包含商业宿主归档。
+
+更新日志在 [GitHub Releases](https://github.com/Justmeowmeow/spw-ai-assistant/releases) 维护。发布新版本时先创建与版本标签对应的 Release 草稿并填写正文，再推送标签；发布流程会读取该正文，缺失时停止发布。
+
+</details>
