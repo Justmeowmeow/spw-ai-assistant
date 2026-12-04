@@ -64,8 +64,10 @@ jobs:
       - name: Package corresponding source and standalone CLI
         run: |
           ./scripts/package-clean-source.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -LiteralPath cli/target/release/aura.exe,cli/aura.cmd,cli/aura.py,cli/README.md,cli/RUNTIME-NOTICES.html,LICENSE,LICENSE-APACHE-2.0,THIRD_PARTY_NOTICES.md -DestinationPath build/libs/aura-cli-windows-x64.zip
+          foreach ($pattern in @('build/libs/*.spmod', 'build/libs/*source-*.zip', 'build/libs/aura-cli-windows-x64.zip')) {
+            if (-not (Get-ChildItem -Path $pattern -File)) { throw "Missing release artifact: $pattern" }
+          }
 
       - name: Record host verification boundary
         run: Write-Output "Public CI has no SPW archive; full host ABI and symbol checks require local verify-abi.ps1 -RequireHost."
