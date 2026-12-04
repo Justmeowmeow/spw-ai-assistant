@@ -1,14 +1,16 @@
 package com.spw.ai.assistant
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -21,10 +23,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -32,19 +36,52 @@ import androidx.compose.runtime.Composer
 import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.currentComposer
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** 跟随只由用户意图或新问题恢复，程序滚动、流式完成和窗口重排不改变阅读模式。 */
+internal class ChatReadingState {
+    val list = LazyListState()
+    var followLatest by mutableStateOf(true)
+    var resumeAtBottom by mutableStateOf(false)
+    // 恢复时会重建 UI 消息 ID，使用持久化字段识别同一问题。
+    var lastUserMessage: Pair<Long, String>? = null
+    var initialized = false
+
+    fun scrollTowardHistory() {
+        resumeAtBottom = false
+        followLatest = false
+    }
+
+    fun scrollTowardLatest() { resumeAtBottom = true }
+}
 
 @Composable
 fun EmbeddedAiScreen(
@@ -52,10 +89,22 @@ fun EmbeddedAiScreen(
     startInsetDp: Float = 0f
 ) {
     val palette = rememberSpwPalette()
+    val artworkLoader = remember(controller, controller.openTriggerSeq, controller.hasLibraryPermission, controller.artworkRevision) {
+        if (controller.hasLibraryPermission) MusicArtworkLoader() else null
+    }
     val hostNavigator = rememberHostNavigator()
     val (hostTopInset, hostTitleBarHeight) = rememberHostScreenHeaderMetrics()
     var inputText by remember { mutableStateOf("") }
     var inputFocused by remember { mutableStateOf(false) }
+    val inputFocusRequester = remember { FocusRequester() }
+    var inputComposing by remember { mutableStateOf(false) }
+    var modelAnchor by remember { mutableStateOf<Rect?>(null) }
+    var effortAnchor by remember { mutableStateOf<Rect?>(null) }
+    var slashAnchor by remember { mutableStateOf<Rect?>(null) }
+    var sessionAnchor by remember { mutableStateOf<Rect?>(null) }
+    var inputMenuBounds by remember { mutableStateOf<Rect?>(null) }
+    var sessionMenuBounds by remember { mutableStateOf<Rect?>(null) }
+    var chatViewport by remember { mutableStateOf(Rect.Zero) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showEffortPicker by remember { mutableStateOf(false) }
     var showSessionMenu by remember { mutableStateOf(false) }
@@ -92,6 +141,7 @@ fun EmbeddedAiScreen(
     }
 
     fun dismissAllPopups() {
+        inputFocusRequester.requestFocus()
         showModelPicker = false
         showEffortPicker = false
         showSessionMenu = false
@@ -144,20 +194,40 @@ fun EmbeddedAiScreen(
     val hasUserMessage = visibleMessages.any { it.role == "user" }
     val lastVisibleMsgId = visibleMessages.lastOrNull()?.id
     val showThinkingRow = controller.isBusy && controller.messages.lastOrNull()?.role == "user"
-    val chatListState = rememberLazyListState()
-    val lastContentLen = visibleMessages.lastOrNull()?.content?.length ?: 0
-    val lastReasoningLen = visibleMessages.lastOrNull()?.reasoning?.length ?: 0
-    val lastStreamLen = lastContentLen + lastReasoningLen
+    val sessionReadingStates = remember { LinkedHashMap<String, ChatReadingState>() }
+    val readingState = remember(controller.activeSessionId) {
+        sessionReadingStates.getOrPut(controller.activeSessionId) { ChatReadingState() }.also {
+            if (sessionReadingStates.size > 64) sessionReadingStates.keys.firstOrNull { id -> id != controller.activeSessionId }?.let(sessionReadingStates::remove)
+        }
+    }
+    val chatListState = readingState.list
+    val coroutineScope = rememberCoroutineScope()
     val totalItemCount = visibleMessages.size + if (showThinkingRow) 1 else 0
-    LaunchedEffect(totalItemCount, lastStreamLen, controller.isBusy) {
-        if (hasConversation && totalItemCount > 0) {
-            val targetIdx = totalItemCount - 1
-            if (controller.isBusy) {
-                // 流式输出期间使用即时 scrollToItem，避免高频重启滚动动画造成抖动
-                chatListState.scrollToItem(targetIdx, scrollOffset = Int.MAX_VALUE / 2)
-            } else {
-                chatListState.animateScrollToItem(targetIdx)
-            }
+    val lastUserMessage = visibleMessages.lastOrNull { it.role == "user" }?.let { it.timestampMs to it.content }
+
+    val autoFollowBottom = readingState.followLatest
+    val isAtBottom by remember(chatListState) { derivedStateOf { !chatListState.canScrollForward } }
+
+    LaunchedEffect(readingState, isAtBottom, readingState.resumeAtBottom) {
+        if (isAtBottom && readingState.resumeAtBottom) readingState.followLatest = true
+    }
+    LaunchedEffect(readingState, lastUserMessage) {
+        val previous = readingState.lastUserMessage
+        if (readingState.initialized && lastUserMessage != null && previous != lastUserMessage &&
+            (previous == null || lastUserMessage.first >= previous.first)) {
+            readingState.followLatest = true
+        }
+        readingState.lastUserMessage = lastUserMessage
+        readingState.initialized = true
+    }
+    LaunchedEffect(readingState, autoFollowBottom) {
+        if (!autoFollowBottom) return@LaunchedEffect
+        snapshotFlow {
+            val layout = chatListState.layoutInfo
+            Triple(layout.totalItemsCount, layout.viewportEndOffset,
+                layout.visibleItemsInfo.lastOrNull()?.let { it.offset + it.size })
+        }.collect { (count, _, _) ->
+            if (count > 0) chatListState.scrollToItem(count - 1, scrollOffset = Int.MAX_VALUE / 2)
         }
     }
 
@@ -166,16 +236,22 @@ fun EmbeddedAiScreen(
             .fillMaxSize()
             .padding(start = startInsetDp.dp)
             .background(palette.canvasBg)
-            // 拦截所有未被子组件消费的点击/拖动/滚轮事件，防止穿透到底层 SPW 歌曲列表
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Final)
-                        event.changes.forEach { it.consume() }
-                    }
-                }
+            .dismissOnOutsideMenuPress(
+                showModelPicker || showEffortPicker || showSessionMenu || showSlashPalette,
+                { if (showSessionMenu) sessionMenuBounds else inputMenuBounds },
+                { listOf(modelAnchor, effortAnchor, slashAnchor, sessionAnchor) },
+                ::dismissAllPopups
+            )
+            .onPreviewKeyEvent { event ->
+                if (!inputComposing && event.type == KeyEventType.KeyDown && event.key == Key.Escape &&
+                    (showModelPicker || showEffortPicker || showSessionMenu || showSlashPalette)) {
+                    dismissAllPopups()
+                    if (inputText == "/") inputText = ""
+                    true
+                } else false
             }
     ) {
+        HostInputShield()
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -200,14 +276,22 @@ fun EmbeddedAiScreen(
                 )
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f).padding(start = 16.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val sessionCount = controller.sessions.size
-                    GhostButton(if (sessionCount > 0) "历史 ($sessionCount)" else "历史", palette) {
-                        val next = !showSessionMenu
+                    GhostButton("用户手册", palette) {
                         dismissAllPopups()
-                        showSessionMenu = next
+                        controller.openUserManual()
+                    }
+                    val sessionCount = controller.sessions.size
+                    Box(Modifier.onGloballyPositioned { sessionAnchor = it.boundsInRoot() }) {
+                        GhostButton(if (sessionCount > 0) "历史 ($sessionCount)" else "历史", palette, selected = showSessionMenu) {
+                            val next = !showSessionMenu
+                            dismissAllPopups()
+                            showSessionMenu = next
+                        }
                     }
                     GhostButton("新对话", palette) {
                         dismissAllPopups()
@@ -238,209 +322,265 @@ fun EmbeddedAiScreen(
                 }
             }
 
-            // 单栏通透主卡片
-            Column(
+            // 共用布局与菜单坐标，正文直接使用页面背景。
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.cardBg)
-                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .onGloballyPositioned { chatViewport = it.boundsInRoot() }
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    if (!hasConversation) {
-                        WelcomeEmptyState(
-                            palette = palette,
-                            trackCount = controller.cachedTrackCount,
-                            hasPermission = controller.hasLibraryPermission,
-                            onSelectPrompt = { prompt -> controller.sendMessage(prompt) },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        CompatLazyColumn(
-                            state = chatListState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            items(visibleMessages, key = { it.id }) { msg ->
-                                val isLastMsg = msg.id == lastVisibleMsgId
-                                ChatBubble(
-                                    msg = msg,
-                                    palette = palette,
-                                    isStreaming = controller.isBusy && isLastMsg && msg.role == "assistant",
-                                    canRegenerate = !controller.isBusy && isLastMsg && hasUserMessage,
-                                    canEdit = !controller.isBusy && msg.role == "user",
-                                    canDelete = !controller.isBusy,
-                                    onRegenerate = { controller.regenerateLastReply() },
-                                    onEditAndResend = { newText -> controller.editAndResendMessage(msg.id, newText) },
-                                    onDelete = { controller.deleteMessage(msg.id) },
-                                    onPlayPlaylist = { card, idx -> controller.playPlaylistCard(card, idx) },
-                                    onAppendPlaylist = { card -> controller.appendPlaylistCardToQueue(card) },
-                                    onSaveNativePlaylist = { card -> controller.savePlaylistCardToSpw(card) },
-                                    onPlayTrackNext = { track -> controller.playTrackNext(track) },
-                                    onRemoveTrack = { msgId, idx -> controller.removeTrackFromPlaylistCard(msgId, idx) }
-                                )
-                            }
+                Column(Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .fadeOnContentChange(controller.activeSessionId to hasConversation)
+                    ) {
+                        if (!hasConversation) {
+                            WelcomeEmptyState(
+                                palette = palette,
+                                trackCount = controller.cachedTrackCount,
+                                hasPermission = controller.hasLibraryPermission,
+                                artworkLoader = artworkLoader,
+                                currentTrackProvider = { withContext(Dispatchers.IO) { controller.currentTrackForDisplay() } },
+                                refreshCurrentTrack = controller.isOpen && !controller.showSettingsOverlay,
+                                onSelectPrompt = { prompt -> controller.sendMessage(prompt) },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            CompatLazyColumn(
+                                state = chatListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    // 监听滚轮向上动作：在布局重算前第一时间关闭自动跟随，防止与流式刷新抢滚动条
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type == KeyEventType.KeyDown) {
+                                            when (event.key) {
+                                                Key.DirectionUp, Key.PageUp, Key.MoveHome -> readingState.scrollTowardHistory()
+                                                Key.DirectionDown, Key.PageDown, Key.MoveEnd -> readingState.scrollTowardLatest()
+                                            }
+                                        }
+                                        false
+                                    }
+                                    .focusable()
+                                    .pointerInput(readingState) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                if (event.type == PointerEventType.Move && event.changes.any { it.pressed }) {
+                                                    val dy = event.changes.sumOf { (it.position.y - it.previousPosition.y).toDouble() }
+                                                    if (dy > 0) readingState.scrollTowardHistory()
+                                                    if (dy < 0) readingState.scrollTowardLatest()
+                                                }
+                                                if (event.type == PointerEventType.Scroll) {
+                                                    val deltaY = event.changes.fold(0f) { acc, change -> acc + change.scrollDelta.y }
+                                                    if (deltaY < 0f) {
+                                                        readingState.scrollTowardHistory()
+                                                    } else if (deltaY > 0f) {
+                                                        readingState.scrollTowardLatest()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(visibleMessages, key = { it.id }) { msg ->
+                                    val isLastMsg = msg.id == lastVisibleMsgId
+                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                        Box(Modifier.widthIn(max = if (msg.role == "assistant") ChatContentMaxWidth else ChatTextMaxWidth).fillMaxWidth()) {
+                                            ChatBubble(
+                                                msg = msg,
+                                                palette = palette,
+                                                artworkLoader = artworkLoader,
+                                                isStreaming = controller.isBusy && isLastMsg && msg.role == "assistant",
+                                                canRegenerate = !controller.isBusy && isLastMsg && hasUserMessage,
+                                                canEdit = !controller.isBusy && msg.role == "user",
+                                                canDelete = !controller.isBusy,
+                                                onRegenerate = { controller.regenerateLastReply() },
+                                                onEditAndResend = { newText -> controller.editAndResendMessage(msg.id, newText) },
+                                                onDelete = { controller.deleteMessage(msg.id) },
+                                                onPlayPlaylist = { card, idx -> controller.playPlaylistCard(card, idx) },
+                                                onAppendPlaylist = { card -> controller.appendPlaylistCardToQueue(card) },
+                                                onSaveNativePlaylist = { card -> controller.savePlaylistCardToSpw(card) },
+                                                onPlayTrackNext = { track -> controller.playTrackNext(track) },
+                                                onRemoveTrack = { msgId, idx -> controller.removeTrackFromPlaylistCard(msgId, idx) },
+                                                onConfirmPendingAction = { msgId, actId -> controller.confirmPendingAction(msgId, actId) },
+                                                onCancelPendingAction = { msgId, actId -> controller.cancelPendingAction(msgId, actId) }
+                                            )
+                                        }
+                                    }
+                                }
 
-                            if (showThinkingRow) {
-                                item(key = "thinking-indicator") {
-                                    ThinkingIndicatorRow(statusText = controller.statusText, palette = palette)
+                                if (showThinkingRow) {
+                                    item(key = "thinking-indicator") {
+                                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                            Box(Modifier.widthIn(max = ChatTextMaxWidth).fillMaxWidth()) {
+                                                ThinkingIndicatorRow(statusText = controller.statusText, palette = palette)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if (showModelPicker || showEffortPicker || showSessionMenu || showSlashPalette) {
-                        Box(
+                        val showScrollToBottom = hasConversation &&
+                            !isAtBottom &&
+                            !showSessionMenu &&
+                            !showSlashPalette &&
+                            !showModelPicker &&
+                            !showEffortPicker
+                        androidx.compose.animation.AnimatedVisibility(
+                            visibleState = auraVisibilityState(showScrollToBottom),
+                            enter = fadeIn(auraTween(140)),
+                            exit = fadeOut(auraTween(110)),
                             modifier = Modifier
-                                .fillMaxSize()
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { dismissAllPopups() }
-                                )
-                        )
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showSessionMenu,
-                        enter = fadeIn(tween(120)),
-                        exit = fadeOut(tween(90)),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 8.dp, end = 12.dp)
-                    ) {
-                        SessionHistoryMenu(
-                            sessions = controller.sessions,
-                            activeSessionId = controller.activeSessionId,
-                            palette = palette,
-                            onSelect = { sessionId ->
-                                controller.switchSession(sessionId)
-                                showSessionMenu = false
-                            },
-                            onRename = { sessionId, newTitle ->
-                                controller.renameSession(sessionId, newTitle)
-                            },
-                            onDelete = { sessionId ->
-                                controller.deleteSession(sessionId)
-                            },
-                            onNewSession = {
-                                controller.startNewSession()
-                                showSessionMenu = false
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 12.dp)
+                        ) {
+                            val btnInteraction = remember { MutableInteractionSource() }
+                            val btnHovered by btnInteraction.collectIsHoveredAsState()
+                            val iconTint = when {
+                                btnHovered -> palette.accent
+                                controller.isBusy -> palette.accentText
+                                else -> palette.textPrimary
                             }
-                        )
-                    }
-
-                    val configuredPresets = controller.configuredPresets()
-                    val activePreset = controller.activePreset()
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showModelPicker && configuredPresets.isNotEmpty(),
-                        enter = fadeIn(tween(120)),
-                        exit = fadeOut(tween(90)),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 16.dp, bottom = 6.dp)
-                    ) {
-                        ModelPickerMenu(
-                            presets = configuredPresets,
-                            activePresetId = activePreset.id,
-                            palette = palette,
-                            onSelect = { preset ->
-                                controller.selectPreset(preset.id)
-                                showModelPicker = false
-                            },
-                            onManageModels = {
-                                showModelPicker = false
-                                controller.openSettingsOverlay()
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (btnHovered) palette.hoverBg else palette.popupBg)
+                                    .border(
+                                        1.dp,
+                                        if (btnHovered || controller.isBusy) palette.accentBorder else palette.border,
+                                        CircleShape
+                                    )
+                                    .hoverable(interactionSource = btnInteraction)
+                                    .clickable {
+                                        readingState.followLatest = true
+                                        if (totalItemCount > 0) {
+                                            coroutineScope.launch {
+                                                chatListState.scrollToItem(
+                                                    totalItemCount - 1,
+                                                    scrollOffset = Int.MAX_VALUE / 2
+                                                )
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ScrollToBottomIcon(color = iconTint, size = 16.dp)
                             }
-                        )
+                        }
+
                     }
 
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showEffortPicker,
-                        enter = fadeIn(tween(120)),
-                        exit = fadeOut(tween(90)),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 88.dp, bottom = 6.dp)
-                    ) {
-                        ReasoningEffortMenu(
-                            activeEffort = controller.activeReasoningEffort(),
-                            palette = palette,
-                            onSelect = { effort ->
-                                controller.setReasoningEffort(effort)
-                                showEffortPicker = false
+                    ChatInputArea(
+                        controller = controller,
+                        palette = palette,
+                        inputText = inputText,
+                        inputFocused = inputFocused,
+                        modelPickerExpanded = showModelPicker,
+                        effortPickerExpanded = showEffortPicker,
+                        slashPaletteVisible = showSlashPalette,
+                        slashCommands = filteredSlashCommands,
+                        slashSelectedIndex = slashSelectedIndex,
+                        onToggleModelPicker = {
+                            val next = !showModelPicker
+                            dismissAllPopups()
+                            showModelPicker = next
+                        },
+                        onToggleEffortPicker = {
+                            val next = !showEffortPicker
+                            dismissAllPopups()
+                            showEffortPicker = next
+                        },
+                        onToggleSlashPalette = {
+                            val next = !showSlashPalette
+                            dismissAllPopups()
+                            slashManualOpen = next
+                            slashSelectedIndex = 0
+                        },
+                        onDismissAllPopups = { dismissAllPopups() },
+                        onSlashMoveSelection = { slashSelectedIndex = it },
+                        onExecuteSlashCommand = { cmd -> executeSlashCommand(cmd) },
+                        onInputChange = {
+                            inputText = it
+                            if (!AuraSlashCommands.isSlashTrigger(it)) {
+                                slashManualOpen = false
                             }
-                        )
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showSlashPalette,
-                        enter = fadeIn(tween(110)),
-                        exit = fadeOut(tween(80)),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 16.dp, bottom = 6.dp)
-                    ) {
-                        SlashCommandPalette(
-                            commands = filteredSlashCommands,
-                            selectedIndex = slashSelectedIndex,
-                            palette = palette,
-                            onHoverIndex = { slashSelectedIndex = it },
-                            onExecute = { cmd -> executeSlashCommand(cmd) }
-                        )
-                    }
+                        },
+                        onFocusChange = { inputFocused = it },
+                        inputFocusRequester = inputFocusRequester,
+                        onCompositionChange = { inputComposing = it },
+                        onModelBounds = { modelAnchor = it },
+                        onEffortBounds = { effortAnchor = it },
+                        onSlashBounds = { slashAnchor = it }
+                    )
                 }
 
-                ChatInputArea(
-                    controller = controller,
-                    palette = palette,
-                    inputText = inputText,
-                    inputFocused = inputFocused,
-                    modelPickerExpanded = showModelPicker,
-                    effortPickerExpanded = showEffortPicker,
-                    slashPaletteVisible = showSlashPalette,
-                    slashCommands = filteredSlashCommands,
-                    slashSelectedIndex = slashSelectedIndex,
-                    onToggleModelPicker = {
-                        val next = !showModelPicker
-                        dismissAllPopups()
-                        showModelPicker = next
-                    },
-                    onToggleEffortPicker = {
-                        val next = !showEffortPicker
-                        dismissAllPopups()
-                        showEffortPicker = next
-                    },
-                    onToggleSlashPalette = {
-                        val next = !showSlashPalette
-                        dismissAllPopups()
-                        slashManualOpen = next
-                        slashSelectedIndex = 0
-                    },
-                    onDismissAllPopups = { dismissAllPopups() },
-                    onSlashMoveSelection = { slashSelectedIndex = it },
-                    onExecuteSlashCommand = { cmd -> executeSlashCommand(cmd) },
-                    onInputChange = {
-                        inputText = it
-                        if (!AuraSlashCommands.isSlashTrigger(it)) {
-                            slashManualOpen = false
+                androidx.compose.animation.AnimatedVisibility(
+                    visibleState = auraVisibilityState(showSessionMenu),
+                    enter = fadeIn(auraTween(120)),
+                    exit = fadeOut(auraTween(90)),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp)
+                        .onGloballyPositioned { sessionMenuBounds = it.boundsInRoot() }
+                ) {
+                    SessionHistoryMenu(
+                        sessions = controller.sessions,
+                        activeSessionId = controller.activeSessionId,
+                        palette = palette,
+                        onSelect = { controller.switchSession(it); dismissAllPopups() },
+                        onRename = { id, title -> controller.renameSession(id, title) },
+                        onDelete = { controller.deleteSession(it) },
+                        onNewSession = { controller.startNewSession(); dismissAllPopups() }
+                    )
+                }
+
+                // 一个弹层承载三种输入菜单，切换时不保留拦截点击的退场菜单。
+                androidx.compose.animation.AnimatedVisibility(
+                    visibleState = auraVisibilityState(showModelPicker || showEffortPicker || showSlashPalette),
+                    enter = fadeIn(auraTween(120)),
+                    exit = fadeOut(auraTween(90)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    val anchor = when {
+                        showModelPicker -> modelAnchor
+                        showEffortPicker -> effortAnchor
+                        else -> slashAnchor
+                    }
+                    AnchoredOverlay(anchor, chatViewport, onBounds = { inputMenuBounds = it }) {
+                        when {
+                            showModelPicker -> ModelPickerMenu(
+                                presets = controller.configuredPresets(),
+                                activePresetId = controller.activePreset().id,
+                                palette = palette,
+                                onSelect = { controller.selectPreset(it.id); dismissAllPopups() },
+                                onManageModels = { dismissAllPopups(); controller.openSettingsOverlay() }
+                            )
+                            showEffortPicker -> ReasoningEffortMenu(
+                                activeEffort = controller.activeReasoningEffort(),
+                                palette = palette,
+                                onSelect = { controller.setReasoningEffort(it); dismissAllPopups() }
+                            )
+                            showSlashPalette -> SlashCommandPalette(
+                                commands = filteredSlashCommands,
+                                selectedIndex = slashSelectedIndex,
+                                palette = palette,
+                                onHoverIndex = { slashSelectedIndex = it },
+                                onExecute = ::executeSlashCommand
+                            )
                         }
-                    },
-                    onFocusChange = { inputFocused = it }
-                )
+                    }
+                }
             }
         }
 
         AnimatedVisibility(
-            visible = controller.showSettingsOverlay,
-            enter = fadeIn(tween(160)),
-            exit = fadeOut(tween(130))
+            visibleState = auraVisibilityState(controller.showSettingsOverlay),
+            enter = fadeIn(auraTween(160)),
+            exit = fadeOut(auraTween(130))
         ) {
             EmbeddedSettingsModal(
                 controller = controller,

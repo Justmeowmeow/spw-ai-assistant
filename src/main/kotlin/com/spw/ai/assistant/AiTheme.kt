@@ -1,5 +1,10 @@
 package com.spw.ai.assistant
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +23,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionLocal
 import androidx.compose.runtime.InternalComposeApi
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -37,6 +45,32 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+internal val LocalAuraReducedMotion = staticCompositionLocalOf { false }
+
+@Composable
+internal fun <T> auraTween(durationMillis: Int): TweenSpec<T> =
+    tween(durationMillis = if (LocalAuraReducedMotion.current) 0 else durationMillis)
+
+/** 减少动效时直接采用目标状态，也终止已经开始的展开/退场，不重建内容作用域。 */
+@Composable
+internal fun auraVisibilityState(visible: Boolean): MutableTransitionState<Boolean> {
+    val reduced = LocalAuraReducedMotion.current
+    return remember(reduced, reduced && visible) { MutableTransitionState(visible) }
+        .also { it.targetState = visible }
+}
+
+/** 只淡入当前内容，不保留可交互的旧会话；正文流式增量不更换 contentKey。 */
+@Composable
+internal fun Modifier.fadeOnContentChange(contentKey: Any): Modifier {
+    val reduced = LocalAuraReducedMotion.current
+    val opacity = remember(contentKey) { Animatable(if (reduced) 1f else 0.65f) }
+    val spec = auraTween<Float>(140)
+    LaunchedEffect(opacity, reduced) {
+        if (reduced) opacity.snapTo(1f) else opacity.animateTo(1f, spec)
+    }
+    return graphicsLayer { alpha = opacity.value }
+}
 
 internal data class SpwPalette(
     val isDark: Boolean,
@@ -74,12 +108,12 @@ private val LightSpwPalette = SpwPalette(
     popupBg = Color(0xFFFFFFFF),
     subtleBg = Color(0x0A000000),
     hoverBg = Color(0x14000000),
-    inputBg = Color(0xFFF3F4F7),
+    inputBg = Color(0xFFF3F3F3),
     sidebarSelectedBg = Color(0x0D000000), // 与 SPW 原生 SidebarItemLayout 0.05 alpha 一致
     border = Color(0x1F000000),
     borderSubtle = Color(0x12000000),
     textPrimary = Color(0xFF1E1715),
-    textSecondary = Color(0xFF667085),
+    textSecondary = Color(0xFF686868),
     textMuted = Color(0x80000000),
     accent = Color(0xFF0470E6),
     accentSoft = Color(0x1A0470E6),
@@ -100,7 +134,7 @@ private val DarkSpwPalette = SpwPalette(
     // 与 SPW 1.19.3.0 原生主内容区完全一致的中性炭灰体系（无偏蓝色相）
     canvasBg = Color(0xFF232323),          // 0x1E3A3A3A over SaltTheme.colors.background (#FF202020)
     cardBg = Color(0x08FFFFFF),            // SaltTheme.colors.subBackground
-    popupBg = Color(0xFF222224),           // 不透明弹窗与菜单底色
+    popupBg = Color(0xFF242424),           // 不透明弹窗与菜单底色
     subtleBg = Color(0x0CFFFFFF),
     hoverBg = Color(0x18FFFFFF),
     inputBg = Color(0x10FFFFFF),
@@ -141,8 +175,8 @@ private fun rememberHostSaltColors(): HostSaltColors? {
     return runCatching {
         val themeCls = Class.forName(SpwHostSymbols.SALT_THEME_CLASS)
         val themeInstance = themeCls.getField(SpwHostSymbols.SALT_THEME_INSTANCE).get(null)
-        val colorsObj = themeCls.getMethod(SpwHostSymbols.SALT_THEME_COLORS_METHOD, Composer::class.java)
-            .invoke(themeInstance, composer) ?: return null
+        val colorsObj = themeCls.getMethod(SpwHostSymbols.SALT_THEME_COLORS_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
+            .invoke(themeInstance, composer, 0) ?: return null
         val cls = colorsObj.javaClass
         fun readColor(methodName: String): Color? {
             val raw = (cls.getMethod(methodName).invoke(colorsObj) as? Long) ?: return null
@@ -231,7 +265,7 @@ internal fun rememberSpwPalette(): SpwPalette {
         }
         // 保留 4 种浅色样式各自的原生半透明卡片色（None #80FFFFFF / Acrylic #33FFFFFF / Mica #B9FFFFFF / MicaAlt #99FFFFFF）
         val cardBg = hostColors.subBackground
-        val inputBg = if (isTranslucentBackdrop) Color(0x88FFFFFF) else Color(0xFFF3F4F7)
+        val inputBg = if (isTranslucentBackdrop) Color(0x88FFFFFF) else LightSpwPalette.inputBg
         val assistantBg = if (isTranslucentBackdrop) {
             hostColors.subBackground
         } else {
@@ -271,7 +305,7 @@ internal fun rememberSpwPalette(): SpwPalette {
     val popupBg = if (hostColors.popup.alpha >= 0.95f) {
         hostColors.popup
     } else {
-        hostColors.popup.compositeOver(Color(0xFF222224))
+        hostColors.popup.compositeOver(DarkSpwPalette.popupBg)
     }
     // 保留 4 种深色样式各自的原生半透明卡片色（None #08FFFFFF / Acrylic·Mica·MicaAlt #0DFFFFFF）
     val cardBg = hostColors.subBackground
@@ -293,22 +327,19 @@ internal fun rememberSpwPalette(): SpwPalette {
     )
 }
 
+@OptIn(InternalComposeApi::class)
 @Composable
 internal fun rememberHostFontFamily(): FontFamily? {
-    val local = remember {
-        runCatching {
-            val cls = Class.forName(SpwHostSymbols.SALT_TEXT_STYLES_HOLDER_CLASS)
-            cls.getMethod(SpwHostSymbols.SALT_TEXT_STYLES_LOCAL_GETTER).invoke(null) as? CompositionLocal<*>
-        }.getOrNull()
-    } ?: return null
-    val saltTextStyles = local.current ?: return null
-    return remember(saltTextStyles) {
-        runCatching {
-            saltTextStyles.javaClass.methods
-                .firstOrNull { it.parameterCount == 0 && it.returnType == TextStyle::class.java }
-                ?.invoke(saltTextStyles) as? TextStyle
-        }.getOrNull()?.fontFamily
-    }
+    val composer = currentComposer
+    return runCatching {
+        val cls = Class.forName(SpwHostSymbols.SALT_THEME_CLASS)
+        val instance = cls.getField(SpwHostSymbols.SALT_THEME_INSTANCE).get(null)
+        val styles = cls.getMethod(SpwHostSymbols.SALT_THEME_TEXT_STYLES_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
+            .invoke(instance, composer, 0)
+        (styles.javaClass.getMethod(SpwHostSymbols.SALT_TEXT_STYLE_MAIN_METHOD).invoke(styles) as TextStyle).fontFamily
+    }.onFailure { err ->
+        AuraLog.warnOnce("host-font-family", "读取宿主正文字体失败，回退至默认字体", err)
+    }.getOrNull()
 }
 
 private fun rememberHostDarkTheme(systemDark: Boolean): Boolean {
@@ -337,7 +368,7 @@ internal fun rememberHostSidebarBgColors(palette: SpwPalette): Pair<Color, Color
         }.getOrNull()
     }
     val style = local?.current
-    return remember(style, palette.isDark) {
+    return remember(style, palette) {
         val fallbackHover = palette.sidebarSelectedBg.copy(alpha = palette.sidebarSelectedBg.alpha * 0.65f)
         if (style == null) {
             palette.sidebarSelectedBg to fallbackHover
@@ -367,7 +398,7 @@ internal fun rememberHostSidebarBgColors(palette: SpwPalette): Pair<Color, Color
 }
 
 /**
- * 直接从 SPW 宿主 BasicScreenDefaults (0F51) 读取原生页面顶部安全边距与 DesktopTitleBar 高度（56.dp），
+ * 直接从 SPW 宿主 BasicScreenDefaults 读取原生页面顶部安全边距与 DesktopTitleBar 高度，
  * 确保与「音乐库 / 文件夹 / 设置 / 统计」切换时标题垂直位置 100% 像素级对齐。
  */
 @OptIn(InternalComposeApi::class)
@@ -377,9 +408,9 @@ internal fun rememberHostScreenHeaderMetrics(): Pair<Dp, Dp> {
     return runCatching {
         val cls = Class.forName(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_CLASS)
         val instance = cls.getField(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_INSTANCE).get(null)
-        val titleBarHeight = (cls.getMethod(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_METHOD).invoke(instance) as? Float)?.dp ?: 56.dp
-        val paddingValues = cls.getMethod(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_METHOD, Composer::class.java)
-            .invoke(instance, composer) as? PaddingValues
+        val titleBarHeight = (cls.getMethod(SpwHostSymbols.BASIC_SCREEN_TITLE_BAR_HEIGHT_METHOD).invoke(instance) as? Float)?.dp ?: 56.dp
+        val paddingValues = cls.getMethod(SpwHostSymbols.BASIC_SCREEN_CONTENT_PADDING_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
+            .invoke(instance, composer, 0) as? PaddingValues
         val topInset = paddingValues?.calculateTopPadding() ?: 36.dp
         topInset to titleBarHeight
     }.onFailure { err ->
@@ -440,14 +471,18 @@ internal fun CompactTextField(
 internal fun GhostButton(
     text: String,
     palette: SpwPalette,
+    selected: Boolean = false,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
+    val background by animateColorAsState(
+        if (selected || hovered) palette.hoverBg else palette.cardBg, auraTween(100)
+    )
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (hovered) palette.hoverBg else palette.cardBg)
+            .background(background)
             .border(1.dp, palette.border, RoundedCornerShape(8.dp))
             .hoverable(interactionSource = interactionSource)
             .clickable(onClick = onClick)

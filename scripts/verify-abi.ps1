@@ -1,6 +1,7 @@
 ﻿param(
     [string]$SpmodPath = "",
-    [string]$SpwHostArchive = ""
+    [string]$SpwHostArchive = "",
+    [switch]$RequireHost
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,7 +11,7 @@ $srcMain = Join-Path $repoRoot "src\main\kotlin"
 Write-Host "=== 1. 静态规范检查 ==="
 $scatteredSymbols = Get-ChildItem -LiteralPath $srcMain -Recurse -File -Filter "*.kt" |
     Where-Object { $_.Name -ne "SpwHostSymbols.kt" } |
-    Select-String -Pattern '\\u0[0-9A-Fa-f]{3}'
+    Select-String -CaseSensitive -Pattern '\\u0[0-9A-Fa-f]{3}|"[A-Za-z][A-Za-z0-9]*-(?=[A-Za-z0-9_-]{7}")[A-Za-z0-9_-]*[A-Z0-9_][A-Za-z0-9_-]*"'
 
 if ($scatteredSymbols) {
     Write-Error "发现散落在 SpwHostSymbols.kt 之外的混淆符号字面量：`n$($scatteredSymbols | Out-String)"
@@ -45,10 +46,31 @@ if ([string]::IsNullOrWhiteSpace($SpwHostArchive)) {
             $SpwHostArchive = $candidate
         }
     }
+    if ([string]::IsNullOrWhiteSpace($SpwHostArchive)) {
+        $steamPath = (Get-ItemProperty -Path 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+        $steamLibs = @()
+        if ($steamPath) {
+            $steamLibs += $steamPath
+            $vdf = Join-Path $steamPath 'steamapps\libraryfolders.vdf'
+            if (Test-Path -LiteralPath $vdf) {
+                Select-String -LiteralPath $vdf -Pattern '"path"\s+"([^"]+)"' | ForEach-Object {
+                    $steamLibs += ($_.Matches[0].Groups[1].Value -replace '\\\\', '\')
+                }
+            }
+        }
+        foreach ($lib in ($steamLibs | Select-Object -Unique)) {
+            $cand = Join-Path $lib 'steamapps\common\Salt Player for Windows\app\ffmpeg-x64.dll'
+            if (Test-Path -LiteralPath $cand) {
+                $SpwHostArchive = $cand
+                break
+            }
+        }
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($SpwHostArchive) -or -not (Test-Path -LiteralPath $SpwHostArchive)) {
-    Write-Warning "未自动定位到本机 SPW 宿主归档，可通过 -SpwHostArchive <路径> 手动指定；跳过字节码 ABI 比对。"
+    if ($RequireHost) { Write-Error "要求完整 ABI 校验，但未找到 SPW 宿主归档。请传入 -SpwHostArchive。" }
+    Write-Warning "未自动定位到本机 SPW 宿主归档，可通过 -SpwHostArchive <路径> 手动指定；跳过字节码 ABI 与宿主符号契约比对。"
     exit 0
 }
 Write-Host "  host : $SpwHostArchive"
@@ -81,10 +103,10 @@ if (-not $javaExe) {
     Write-Error "未找到 JDK 25 java.exe（请确认已安装 JDK 25 或设置 JAVA_HOME）"
 }
 
-Write-Host "=== 3. 执行 Compose ABI 字节码校验 ==="
+Write-Host "=== 3. 执行 Compose ABI、宿主反射符号与 Hook 契约校验 ==="
 $verifier = Join-Path $PSScriptRoot "VerifyComposeAbi.java"
-& $javaExe $verifier $SpmodPath $SpwHostArchive
+& $javaExe '-Dstdout.encoding=UTF-8' $verifier $SpmodPath $SpwHostArchive
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Compose ABI 校验失败（退出码 $LASTEXITCODE）"
+    Write-Error "ABI 或宿主符号契约校验失败（退出码 $LASTEXITCODE）；请查看 HOST 分组诊断，不可仅凭 TOTAL MISSING: 0 判定兼容。"
 }
 Write-Host "=== ABI 与规范校验全部通过 ==="

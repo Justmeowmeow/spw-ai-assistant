@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<title>Aura · 用户手册</title>
+<style>
+:root{--bg:#fff;--panel:#fff;--text:#3c3c43;--muted:#74747b;--line:#e2e2e3;--soft:#f6f6f7;--accent:#35353b;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1b1b1f;--panel:#1b1b1f;--text:#dfdfe3;--muted:#a3a3ab;--line:#353539;--soft:#252529;--accent:#f0f0f2;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#1b1b1f;--panel:#1b1b1f;--text:#dfdfe3;--muted:#a3a3ab;--line:#353539;--soft:#252529;--accent:#f0f0f2;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-padding-top:96px}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.85 "Segoe UI","Microsoft YaHei",sans-serif}
+button{font:inherit}button{cursor:pointer}button,a{-webkit-tap-highlight-color:transparent}button:focus-visible,a:focus-visible{outline:2px solid var(--muted);outline-offset:4px}
+a{color:inherit}::selection{background:#9696ab4d}button{border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);padding:4px 10px;white-space:nowrap}button:hover{background:var(--soft)}
+.topbar{position:sticky;top:0;z-index:2;height:64px;background:var(--bg);border-bottom:1px solid var(--line)}.topbar-inner{height:100%;max-width:1440px;margin:auto;padding:0 32px;display:flex;align-items:center;gap:30px}.brand{font-size:17px;font-weight:600;text-decoration:none}.top-links{display:flex;align-items:center;gap:24px;margin-left:auto;font-size:13px}.top-links a{text-decoration:none}.top-links a:hover{color:var(--muted)}
+
+.header-controls{display:flex;align-items:center;gap:16px;border-left:1px solid var(--line);padding-left:16px}
+#theme{position:relative;flex-shrink:0;width:40px;height:22px;padding:0;border-radius:12px;background:#f1f1f3;border-color:#c4c4c9;transition:background-color .2s,border-color .2s}
+.theme-thumb{position:absolute;top:1px;left:1px;display:grid;place-items:center;width:18px;height:18px;border-radius:50%;background:#fff;color:#74747b;box-shadow:0 1px 2px #0002;transition:transform .2s ease}
+.theme-thumb svg{position:absolute;width:12px;height:12px;transition:opacity .2s,transform .2s}.theme-moon{opacity:0;transform:rotate(-60deg) scale(.6)}
+#theme[aria-pressed=true]{background:#313136;border-color:#5b5b63}#theme[aria-pressed=true] .theme-thumb{transform:translateX(18px);background:#1b1b1f;color:#c9c9d0}#theme[aria-pressed=true] .theme-sun{opacity:0;transform:rotate(60deg) scale(.6)}#theme[aria-pressed=true] .theme-moon{opacity:1;transform:rotate(0) scale(1)}
+.github-link{display:flex;align-items:center;justify-content:center;width:36px;height:24px;border-left:1px solid var(--line);padding-left:16px;color:var(--muted);transition:color .2s}.github-link:hover{color:var(--text)}.github-link svg{width:20px;height:20px;flex-shrink:0}
+@media(prefers-reduced-motion:reduce){#theme,.theme-thumb,.theme-thumb svg,.github-link{transition:none}}
+.layout{max-width:1040px;margin:auto;display:grid;grid-template-columns:minmax(0,688px) minmax(132px,176px);gap:80px;padding:48px 32px 72px}main{min-width:0}header{margin-bottom:38px}h1{font-size:32px;line-height:1.4;letter-spacing:-.7px;margin:0;font-weight:650}
+aside{position:sticky;top:112px;align-self:start;max-height:calc(100dvh - 144px);overflow:auto;border-left:1px solid var(--line);padding-left:16px}.toc-title{font-size:13px;font-weight:600;margin:0 0 10px}.toc nav{display:grid;gap:10px}.toc a{text-decoration:none;color:var(--muted);font-size:13px;line-height:1.7}.toc a:hover,.toc a[aria-current=true]{color:var(--accent)}
+.chapter{margin-bottom:48px}.chapter>h2{font-size:24px;font-weight:600;letter-spacing:-.5px;padding-top:24px;margin:0 0 24px;border-top:1px solid var(--line)}h3{font-size:17px;font-weight:600;margin:28px 0 12px;line-height:1.6}.topic p{margin:12px 0}blockquote{margin:14px 0;padding:6px 0 6px 16px;border-left:2px solid var(--line);color:var(--muted)}blockquote p{margin:0!important}.toc .sub{padding-left:12px;font-size:12px}ul,ol{padding-left:22px;margin:12px 0}li{padding-left:2px;margin:6px 0}strong{font-weight:600}code{font:13px/1.7 Consolas,"Cascadia Code",monospace;overflow-wrap:anywhere}p code,li code{padding:2px 5px;border-radius:4px;background:var(--soft)}
+.code{margin:18px 0;border:1px solid var(--line);border-radius:8px;background:var(--soft);overflow:hidden}.code-head{display:flex;justify-content:space-between;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px}.code-head button{font-size:11px;padding:2px 9px;background:transparent}pre{margin:0;padding:16px;overflow:auto;line-height:1.8}pre code{white-space:pre;overflow-wrap:normal}
+#status{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);max-width:90%;padding:8px 18px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:0 5px 24px #0001;font-size:13px;z-index:3}[hidden]{display:none!important}
+@media(max-width:960px){.layout{gap:40px;grid-template-columns:minmax(0,1fr) 140px}.topbar-inner{gap:20px}.top-links{gap:18px}}
+@media(max-width:720px){.topbar-inner{padding:0 18px;gap:12px}.top-links{gap:12px}.top-links>a{font-size:12px;white-space:nowrap}.header-controls{gap:10px;padding-left:10px}.github-link{width:30px;padding-left:10px}.layout{display:flex;flex-direction:column;gap:30px;padding:26px 22px 48px}.toc{position:static;order:-1;border-left:0;padding:0;max-height:none;width:100%;overflow:visible}.toc-title{display:none}.toc nav{display:flex;gap:20px;overflow:auto;padding:0 0 12px;border-bottom:1px solid var(--line)}.toc a{white-space:nowrap;font-size:12px}.toc .sub{display:none}h1{font-size:28px}header{margin-bottom:28px}.chapter>h2{font-size:22px}.chapter{margin-bottom:38px}}
+@media(max-width:380px){.topbar-inner{padding:0 12px}.top-links{gap:8px}.header-controls{gap:8px;padding-left:8px}}
+@media print{.topbar,aside,.code-head button,#status{display:none}.layout{display:block;max-width:none;padding:0}body{background:#fff;color:#000}.chapter{break-before:page}.chapter:first-child{break-before:auto}pre,pre code{white-space:pre-wrap}}
+</style>
+</head>
+<body>
+<div class="topbar"><div class="topbar-inner">
+<a class="brand" href="#">Aura</a>
+<div class="top-links"><a href="https://github.com/Justmeowmeow/spw-ai-assistant/releases">更新日志</a>
+<div class="header-controls"><button id="theme" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换浅深色"><span class="theme-thumb" aria-hidden="true">
+<svg class="theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+<svg class="theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M20 14a8.5 8.5 0 0 1-10-10A8.5 8.5 0 1 0 20 14Z"/></svg>
+</span></button>
+<a class="github-link" href="https://github.com/Justmeowmeow/spw-ai-assistant" aria-label="Aura GitHub 仓库" title="GitHub"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54v-2.1c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 1.71 2.63 1.22 3.27.94.1-.73.39-1.22.71-1.5-2.5-.29-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.01-.12-.29-.5-1.43.11-2.98 0 0 .95-.3 3.1 1.15a10.8 10.8 0 0 1 5.63 0c2.15-1.45 3.1-1.15 3.1-1.15.61 1.55.23 2.69.11 2.98.72.78 1.16 1.78 1.16 3.01 0 4.32-2.64 5.27-5.15 5.55.4.35.77 1.03.77 2.08v3.1c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg></a></div></div>
+</div></div>
+<div class="layout"><main>
+<header><h1>用户手册</h1></header>
+<div id="chapters">
+<section class="chapter" id="start"><h2>开始使用</h2>
+<section class="topic"><h3>完成首次连接</h3>
+<ol>
+<li>在 SPW「设置 → 模组管理」导入并启用 Aura，授予曲库读取与界面嵌入权限，保存。</li>
+<li>打开 Aura，点右上角齿轮进入「模型与预设管理」。选择服务商，填写 API Key 或完成登录授权，选模型，测试后「保存并启用」。具体方式见<a href="#connect">模型接入</a>。</li>
+<li>确认音乐已经加入 SPW 曲库。然后发送：「现在在放什么？从我的收藏里选 10 首适合晚上听的歌，生成卡片，先不要播放。」</li>
+</ol>
+<p>播放、管理与标签编辑需要模型支持工具调用。不支持时的兼容模式主要用于基于曲库摘要回答和推荐，不能获得完整的播放器操作能力。</p></section>
+<section class="topic"><h3>怎样描述一个任务</h3>
+<p>尽量说清<strong>范围、目标、数量和是否立即执行</strong>。可以组合多个步骤，也可以只让 Aura 查询、解释或预览。</p>
+<blockquote><p>只从我的收藏里挑 12 首，前面轻柔、中间渐强、最后收束。生成歌单卡片并播放，30 分钟后暂停。</p></blockquote>
+<p>Aura 主要使用你已加入 SPW 的本地音乐。推荐依据曲库元数据、听歌记录和模型理解；不会分析音频波形，也不会搜索全网下载歌曲。</p></section>
+</section>
+<section class="chapter" id="capabilities"><h2>AI 能做什么</h2>
+<section class="topic" id="discover"><h3>找歌、理解曲库与听歌习惯</h3>
+<p>按歌名、艺术家、专辑、曲风、年份或收藏状态找歌；随机探索曲库；查看主要艺术家、曲风和年代分布，以及最常听、最近听、很久没听的收藏、最近入库曲目。</p>
+<blockquote><p>分析一下我的听歌偏好，再找 10 首收藏过但很久没听的歌，不要只推荐播放次数最多的。</p></blockquote>
+<p>听歌次数、时间与入库记录以 SPW 实际提供的数据为准。缺失记录不代表从未听过，氛围与相似度判断也不是专业声学测量。</p></section>
+<section class="topic" id="playback"><h3>生成歌单、播放专辑与控制队列</h3>
+<p>根据场景选歌并生成可操作的推荐卡片；播放整张本地专辑或一组歌曲。支持播放、暂停、停止、上下首、跳转进度、音量、0.5–2 倍速，以及列表循环、随机、单曲循环和顺序播完停止。</p>
+<p>可以读取当前队列，追加歌曲、插到下一首、移除曲目、移动顺序、跳播指定位置，或替换、清空整个队列。</p>
+<blockquote><p>把当前歌曲所在专辑按音轨顺序播放。把刚才推荐的三首追加到队列末尾，不要打断当前歌曲。</p></blockquote>
+<p>推荐卡片可以立即播放、追加到队列、存为 SPW 歌单；展开后列表随内容自适应高度，超出高度上限后在卡片内滚动，支持单曲播放、下一首和剔除。卡片内剔除只调整这张推荐列表。整组起播可按 Aura 偏好自动切为列表循环；替换队列会立即起播。曲库缺曲或音轨号不全时，无法保证还原完整专辑。</p></section>
+<section class="topic" id="organize"><h3>原生歌单与收藏</h3>
+<p>查看 SPW 歌单和成员，新建歌单、加歌、移出歌曲、改名或修改简介、删除歌单；设置原生显示排序或恢复手动顺序；收藏与取消收藏歌曲。</p>
+<blockquote><p>把刚才这组歌保存成「周末散步」，简介写“轻松一点”。再把这个歌单按歌名升序显示。</p></blockquote>
+<p><strong>推荐卡片保存在 Aura 对话里，原生歌单保存在 SPW 里。</strong>生成卡片不会自动创建原生歌单，请明确要求保存或点击卡片上的保存按钮。原生歌单的显示排序不会重排当前播放队列；删除歌单不删除音频文件。</p></section>
+<section class="topic" id="playlist-transfer"><h3>导入、合并与去重歌单</h3>
+<p>导入本地 M3U、M3U8、PLS，或把多张 SPW 原生歌单合并到已有或新歌单。按完整文件路径匹配已入库歌曲，保留来源顺序，过滤目标已有歌曲。导入默认 UTF-8，也可指定 GB18030；相对路径以歌单文件所在目录为基准。</p>
+<blockquote><p>把 D:/Lists/通勤.m3u8 导入成「通勤」。先列出没匹配上的歌曲给我看，不要直接跳过。再把「晚归」合并进来，保留两张源歌单。</p></blockquote>
+<p>未匹配项逐条展示，明确要求跳过后才生成可确认的变更。一次导入最多 500 条路径、2 MiB；合并最多 20 张源歌单，总处理范围最多 2000 首。原生歌单含不可用条目时需先在 SPW 核实，避免悄悄漏歌。</p>
+<p>去重默认只识别同一路径；也可比较完整文件 SHA-256，保留第一条。哈希相同表示文件字节相同，不能识别不同编码的同一首音乐。若宿主把多次条目绑定到同一 ID，无法只移除其中一次时会明确拒绝。只改变目标歌单，不动源歌单、音频和当前队列。</p></section>
+<section class="topic" id="folders"><h3>按文件夹整理与扫描曲库</h3>
+<p>查看音乐库根目录、子目录与曲目；按文件夹找歌；预览并按直接子文件夹批量创建歌单，支持前缀和跳过已有同名歌单。也可以添加或移除曲库目录、扫描全部曲库、重建索引，或扫描指定文件与目录并强制重读标签。</p>
+<blockquote><p>先预览按 D:/Music 下的每个子文件夹建歌单，包含各子目录里的歌，已有同名歌单就跳过。确认预览后再创建。</p></blockquote>
+<p>顶部「刷新曲库」重新读取 Aura 缓存；新增音频要先由 SPW 扫描入库。移除目录只改变曲库配置与索引。对单首歌曲的移库、回收或文件整理，见下一节。</p></section>
+<section class="topic" id="maintenance"><h3>检查、移出曲库与整理音频文件</h3>
+<p>先只读检查失效路径和重复候选，再选择具体歌曲处理。检查区分路径不存在、不可读、宿主标记不可读和不支持的路径；不可读不等于文件已经丢失。同名、艺术家、专辑和时长相同只算疑似重复，可进一步核对完整文件哈希。默认每页 200 首、最多 500 首，重复比较仅限本页；跨页候选需指定在一起复核。检查不会自动删除。</p>
+<blockquote><p>先检查这组歌曲有没有失效或重复的，只展示候选和依据。把确认不用的两首移出音乐库，保留文件。</p></blockquote>
+<ul>
+<li><strong>移出音乐库：</strong>单首或批量移除曲库索引，文件保留。队列和关联由 SPW 原生逻辑处理，原生歌单可能出现不可用项；重新扫描可能再次入库。</li>
+<li><strong>移入回收站：</strong>先回收选定音频，再移除索引，不提供永久删除回退。恢复文件后可能需要重新扫描；歌词、独立封面等附属文件保留。</li>
+<li><strong>重命名与移动：</strong>指定逐首目标路径，或指定文件夹及命名模板，支持原文件名、标题、艺术家、专辑、音轨号。同盘整理、目标目录需已存在，保留扩展名；不覆盖已有文件、不自动创建目录。成功后保留曲目 ID、收藏、歌单与听歌记录关联。</li>
+</ul>
+<blockquote><p>把这张专辑移到 D:/Music/整理后，用「音轨号 - 标题」命名。先展示每首原路径和目标路径，等我确认。</p></blockquote>
+<p>每次变更最多 100 首。回收或移动前先从播放队列移出这些歌曲；远程、虚拟分轨、多个曲目共用同一文件、符号链接或目录联接不作为独立音频操作。逐首执行，失败即停止后续；已移动、已回收或已更新索引的部分不自动回滚，需按卡片逐首核实，不能重复执行整批。</p></section>
+<section class="topic" id="lyrics-devices"><h3>歌词、输出设备与无声排查</h3>
+<p>读取 SPW 已有完整歌词、当前句及上下文、指定时间段与已有翻译，结合模型解释歌词。查询可用输出设备并切换，也可只读检查播放状态、音量、设备、引擎错误与报告的音频格式。</p>
+<blockquote><p>解释正在唱的这一句。然后检查为什么没有声音：先看播放状态、音量和输出设备，不改设置。</p></blockquote>
+<p>读取歌词不会自动下载；定位当前句需要时间轴。设备不明确时先列出候选再选择。播放诊断不能检测耳机接线，也不能完整读取 Windows 混音器或证明实际硬件输出。</p></section>
+<section class="topic" id="metadata"><h3>核对、补全与编辑文件标签</h3>
+<p>先读取音频文件真实标签，再逐首预览、确认和写入。可以统一专辑信息、修正错字、调整音轨号、清空指定字段；每批最多 20 首，每首可以修改不同内容。</p>
+<ul>
+<li><strong>可改字段：</strong>标题、艺术家、专辑、专辑艺术家、曲风、年份、音轨号与总数、碟号与总数、备注。文字编辑保留封面；未指定字段保持原样。</li>
+<li><strong>在线参考：</strong>可向 iTunes、网易云查询单首歌曲的候选，比较来源、标题、艺术家、专辑、版本与时长差异。候选不会自动采用，查询本身不会写文件；来源缺失的信息不会凭空补齐。</li>
+<li><strong>曲风：</strong>先查询 SPW 原生流派目录，只能选择其中可写值；多个流派用 / 分隔，不按歌曲语言推断曲风。改其他字段不会清洗已有曲风。</li>
+<li><strong>支持文件：</strong>本地 FLAC、MP3、M4A/MP4、OGG Vorbis。远程、CUE 虚拟音轨和其他格式暂不支持。</li>
+</ul>
+<blockquote><p>读取这张专辑的文件标签，再查在线候选核对版本。只把专辑名统一为……，清空备注，其他字段不动，先给我逐首对照。</p></blockquote>
+<p>编辑卡片默认收起，展开后查看各首「原值 → 新值」及执行结果，内部可滚动、复制文字、按需显示文件路径。<strong>生成预览尚未写入，确认后才修改音频文件。</strong>文件在预览后变化会使原操作失效。部分失败会停止后续文件，已写入部分不自动回滚；结果待核实时先重读核实，曲库刷新失败也不等于文件未写入。重要音频建议先自行备份。</p>
+<p>多个艺术家推荐用 / 分隔，AC/DC 等名字保留原样。MP3 清空序号但保留总数时可能显示占位 0，表示序号未设置。</p></section>
+<section class="topic" id="covers"><h3>查询、预览与写入封面</h3>
+<p>在线元数据候选会附带来源提供的封面链接。先核对歌曲、专辑和版本，再预览封面；也可使用本地图片。在线图片限查询来源的 iTunes、网易云 HTTPS 图片域，其他图片需先由用户保存到本地。</p>
+<blockquote><p>给这张专辑查封面，先让我看看候选图片和版本。选定后给整张专辑写入同一张封面，文字标签不动。</p></blockquote>
+<p>每次 1–20 首，仅支持上述四类本地标签格式。图片限 JPEG、PNG，最多 10 MiB、最长边 4096、1600 万像素。预览不会写文件；写入卡片展示图片、尺寸、来源、每首目标及原内嵌图片张数。确认后使用预览时的同一份图片，替换<strong>全部原内嵌图片</strong>为一张新封面，不保留原背面或内页图。图片文件不会另存到音频目录。</p>
+<p>写后重新读取封面和文字标签并通知 SPW 重读文件。文件在确认前变化会使预览失效；部分失败停止后续，刷新失败与文件写入结果分别报告。</p></section>
+<section class="topic" id="timers"><h3>定时执行与组合任务</h3>
+<p>其他业务工具都可以安排为单次延迟任务，例如暂停、切歌、调音量、播放选定歌曲、保存歌单或查询播放状态。可以同时安排多项，并按任务 ID 查看剩余时间、结果、取消或替换。</p>
+<blockquote><p>先播放这张专辑，10 分钟后把音量降到 20%，30 分钟后暂停。列出这两项任务给我确认。</p></blockquote>
+<p>范围为 1 秒至 24 小时。涉及歌曲的目标在安排时绑定，状态查询在到期时读取；曲库体检会检查安排时绑定的曲目范围。文件、歌单及图片内容同样冻结，变化后拒绝旧任务。高风险任务需先确认再开始计时。定时器到期直接执行已安排的工具，不能定时重新提问 AI，也不支持循环日程。</p>
+<p>切换对话、停止生成不会取消任务；退出 SPW 或停用 Aura 会取消等待任务，下次启动不恢复。休眠或宿主繁忙可能推迟执行；已开始调用的任务不能撤回。</p></section>
+</section>
+<section class="chapter" id="chat"><h2>聊天与操作确认</h2>
+<section class="topic"><h3>输入、历史与阅读</h3>
+<ul>
+<li>Enter 发送，Shift+Enter 换行；输入 / 或点击「指令」选择常用请求。</li>
+<li>输入框左下切换预设与思考强度。是否支持思考参数取决于模型和服务商。</li>
+<li>回复中可停止生成；此时继续发送的新请求会排队。停止不会撤销已经发生的播放器操作，定时任务须单独取消。</li>
+<li>「历史」可搜索、切换、重命名和删除会话，「新对话」开始新上下文。可编辑用户消息并重发，或重新生成最新回复；这可能再次触发工具，请先核实之前的执行结果。</li>
+<li>向上阅读后保持当前位置；点击回到底部恢复跟随。减少动效可在宿主 Aura 偏好中开启。手册正文、代码和命令均可拖选复制。</li>
+</ul></section>
+<section class="topic"><h3>怎么看执行结果</h3>
+<p>处理过程默认收起，展开后查看实际工具调用与状态。<strong>AI 在正文中说“完成”不代表工具已执行。</strong>「已提交确认」表示等待审阅；「失败」或「结果待核实」须结合卡片和 SPW 当前状态判断，不能直接重复操作。</p>
+<p>每轮对话的工具调用次数有限。较大的标签整理任务请先缩小范围、分批预览；达到本轮上限时，先检查已生成卡片，再继续剩余任务。</p></section>
+<section class="topic"><h3>哪些操作要先确认</h3>
+<p>编辑文字标签或写入封面、移出音乐库、回收或整理音频文件、导入/合并/去重歌单、删除原生歌单、清空队列、从原生歌单移出歌曲、移除曲库文件夹，以及一次取消收藏 3 首及以上，都会生成确认预览。只读体检和封面预览不修改文件。普通播放、加歌、收藏等操作在模型调用成功后可直接生效。</p>
+<p>确认只批准当前这份预览，默认 15 分钟内有效。先核对歌曲、字段和影响范围，再点确认或取消；过期、目标变化时重新生成预览。重启后，历史里未执行的旧预览也需要重新生成。</p></section>
+</section>
+<section class="chapter" id="connect"><h2>模型接入</h2>
+<section class="topic"><h3>API Key 与服务商预设</h3>
+<ol>
+<li>在「模型与预设管理」选择服务商，如 DeepSeek、OpenAI、Claude、Gemini、硅基流动、通义千问、智谱、Kimi 或 OpenRouter。</li>
+<li>填写对应服务商的 API Key，刷新模型列表并选择有权限的模型，也可填写实际模型 ID。不同服务商的 Key 不能混用，费用与配额按服务商账号计算。</li>
+<li>测试连接，成功后「保存并启用」。可以建立多组预设，再从聊天输入框切换。</li>
+</ol>
+<p>连接测试只验证模型能回应，不保证它支持工具调用。完整功能应选择支持工具调用的模型与接口；遇到不兼容时可先问一句当前播放信息，检查有无真实工具结果。</p></section>
+<section class="topic"><h3>自定义接口与本地 Ollama</h3>
+<p>使用兼容服务时选「自定义」，填写 OpenAI 兼容 Base URL、Key 和模型 ID。Base URL 是接口根地址，常以 /v1 结束；不要填写网页聊天地址或完整 /chat/completions 路径，其他路径以服务商说明为准。Claude 官方接口使用 Claude 预设。</p>
+<p>本地 Ollama 需自行安装启动并准备模型，然后选择「本地 Ollama」，默认连接 localhost:11434/v1，无需 Key。Aura 不代为安装运行时或下载模型；本地模型同样需要支持工具调用。</p></section>
+<section class="topic"><h3>ChatGPT 登录</h3>
+<p>选择「ChatGPT 订阅（OAuth）」，点击「使用 ChatGPT 登录」，在浏览器完成授权后返回 Aura，选择模型、测试并保存。不要把浏览器凭据粘贴到聊天里。</p>
+<p>这是与普通 OpenAI API Key 分开的接入方式。可用订阅、模型、额度与工具能力以授权页及账号实际返回为准，登录成功不代表全部可用。</p></section>
+</section>
+<section class="chapter" id="agents"><h2>外部智能体</h2>
+<section class="topic"><h3>连接 Codex、Claude Code、Cursor 等</h3>
+<p>具备终端或 MCP 能力、且能访问 SPW 所在本机环境的 Agent，可以通过 Aura 操作播放器。普通网页聊天通常无法直接访问你电脑上的接口。</p>
+<ol>
+<li>保持 SPW 和 Aura 运行，在「模型与预设管理 → Agent 接入」点击「开启接口」。接口默认关闭，只监听本机回环地址。</li>
+<li>点击该页「复制」，把实时接入指令发给 Agent。按引导安装 Aura CLI 与 aura-spw Skill，并验证 status；CLI 是 Rust 原生程序，无需安装 Python 或 Rust 运行时。</li>
+<li>客户端支持 MCP 时，可按同一引导配置 aura.exe 的 mcp 子命令。实时端口与安装指令以接入页为准，不要照抄旧端口。</li>
+</ol></section>
+<section class="topic"><h3>两种使用方式</h3>
+<p><strong>直接调用工具：</strong>由外部 Agent 思考，通过 CLI/MCP 查询曲库、播放或整理音乐。只需本地接口开启，不要求 Aura 内部配置模型。</p>
+<p><strong>委派 Aura：</strong>调用 chat / aura_chat，把自然语言任务交给 Aura 内部模型完成。这需要先配置 Aura 模型；Aura 正忙时可能拒绝外部对话请求。</p>
+<blockquote><p>查看 SPW 正在播放什么，从收藏里挑一组接着听；也可以把这项选歌任务交给 Aura 来做。</p></blockquote></section>
+<section class="topic"><h3>CLI 示例（PowerShell）</h3>
+<p>安装后可用这些命令验证状态、列出实际工具、搜索曲库或委派选歌：</p>
+<div class="code"><div class="code-head"><span>powershell</span><button type="button">复制代码</button></div><pre><code>&amp; &quot;$env:USERPROFILE/.spw-ai-assistant/bin/aura.exe&quot; --json status
+&amp; &quot;$env:USERPROFILE/.spw-ai-assistant/bin/aura.exe&quot; --json tools
+&amp; &quot;$env:USERPROFILE/.spw-ai-assistant/bin/aura.exe&quot; --json search &quot;夜晚&quot;
+&amp; &quot;$env:USERPROFILE/.spw-ai-assistant/bin/aura.exe&quot; --json chat &quot;从收藏里挑10首适合晚上听的歌，先不要播放&quot;</code></pre></div>
+<p>高风险操作返回预览与 pending_action.id。审阅后用 <code>confirm &lt;id&gt;</code> 确认原 ID，放弃则 <code>cancel &lt;id&gt;</code>；MCP 对应 aura_confirm_action / aura_cancel_action。不要重新执行原命令代替确认。</p>
+<p>CLI 自动读取本机 bridge.json 的运行信息与令牌，无需把 token 粘贴给 Agent，也不要打印它。关闭接口或退出 SPW 会撤销发现信息。独立请求间的曲目编号不保证永久稳定，操作前重新查询目标。</p></section>
+</section>
+<section class="chapter" id="help"><h2>常见问题与数据</h2>
+<section class="topic"><h3>连接成功却不能操作，或出现工具格式错误？</h3>
+<p>先确认模型与服务端支持工具调用，并检查处理过程。如果服务把调用标记写入正文，Aura 会尝试一次格式纠正；仍不兼容会提示未执行，不从正文解析参数执行。先核实已有卡片和播放器状态，再检查接口或切换支持工具调用的模型。</p></section>
+<section class="topic"><h3>找不到歌，或新增文件没有出现？</h3>
+<p>检查歌曲是否已加入 SPW 曲库、目录是否可用、扫描是否完成。顶部刷新只重读 Aura 缓存，新增文件需先扫描；检索不到时提供准确的歌名、艺术家或目录，避免把同名歌曲误当同一首。</p></section>
+<section class="topic"><h3>已授予权限，仍不能进入 Aura？</h3>
+<p>确认在宿主权限页保存并启用插件。若提示 Hook 或版本兼容失败，应检查插件与 SPW 版本及诊断信息，反复授权不会修复版本适配。本构建适配目标为 SPW 1.20.0。</p></section>
+<section class="topic"><h3>连接模型失败？</h3>
+<p>依次检查接口地址、模型 ID、Key 或登录授权、配额和网络；本地模型还需确认服务正在运行、模型已安装。分享错误信息前遮盖凭据，不要直接发送配置文件。</p></section>
+<section class="topic"><h3>哪些数据会发送出去？</h3>
+<p>对话及工具返回的必要曲库元数据会发送给你选择的模型服务；在线元数据查询会将歌曲标题与艺术家发送给所选来源。外部 Agent 能读取它所调用工具的结果，其后如何处理取决于该 Agent 及模型。</p>
+<p>预设、授权和会话保存在本机用户数据目录 <code>~/.spw-ai-assistant/</code>。API Key 与令牌为本地明文，不要公开分享。手册可离线阅读，不自动加载外部资源，顶栏外链仅在点击时打开。</p></section>
+</section>
+</div>
+</main><aside class="toc" aria-label="手册目录"><p class="toc-title">页面导航</p>
+<nav aria-label="章节"><a href="#start" aria-current="true">开始使用</a><a href="#capabilities">AI 能做什么</a><a class="sub" href="#discover">找歌与听歌习惯</a><a class="sub" href="#playback">播放与队列</a><a class="sub" href="#organize">歌单与收藏</a><a class="sub" href="#playlist-transfer">导入、合并与去重</a><a class="sub" href="#folders">文件夹与扫描</a><a class="sub" href="#maintenance">曲库检查与文件整理</a><a class="sub" href="#lyrics-devices">歌词、设备与诊断</a><a class="sub" href="#metadata">文件标签</a><a class="sub" href="#covers">封面</a><a class="sub" href="#timers">定时任务</a><a href="#chat">聊天与操作确认</a><a href="#connect">模型接入</a><a href="#agents">外部智能体</a><a href="#help">常见问题与数据</a></nav>
+</aside></div>
+<div id="status" role="status" aria-live="polite" hidden></div>
+<script>
+const sections=[...document.querySelectorAll('.chapter,.topic[id]')];
+const links=[...document.querySelectorAll('.toc a')];
+const status=document.querySelector('#status');
+let statusTimer;
+function notify(text){status.textContent=text;status.hidden=false;clearTimeout(statusTimer);statusTimer=setTimeout(()=>status.hidden=true,2600)}
+const observer=new IntersectionObserver(entries=>{for(const entry of entries){if(entry.isIntersecting)links.forEach(link=>{if(link.hash==='#'+entry.target.id)link.setAttribute('aria-current','true');else link.removeAttribute('aria-current')})}},{rootMargin:'-96px 0px -65% 0px'});
+sections.forEach(section=>observer.observe(section));
+const theme=document.querySelector('#theme');
+function isDark(){return document.documentElement.dataset.theme?document.documentElement.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches}
+function updateTheme(){const dark=isDark();theme.setAttribute('aria-pressed',String(dark));theme.setAttribute('aria-label',dark?'切换浅色模式':'切换深色模式')}
+theme.addEventListener('click',()=>{document.documentElement.dataset.theme=isDark()?'light':'dark';updateTheme()});
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',updateTheme);updateTheme();
+async function copyText(text,node){const range=document.createRange();range.selectNodeContents(node);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);try{await navigator.clipboard.writeText(text);notify('已复制')}catch{notify('内容已选中，请按 Ctrl+C 复制')}}
+document.querySelectorAll('.code-head button').forEach(button=>button.addEventListener('click',()=>{const code=button.closest('.code').querySelector('code');copyText(code.textContent,code)}));
+</script>
+</body>
+</html>

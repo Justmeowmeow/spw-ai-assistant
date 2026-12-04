@@ -199,10 +199,8 @@ internal fun ChatGptAuthCard(
     val signedIn = authState.isSignedIn()
     val cardBg = if (signedIn) {
         palette.accentSoft
-    } else if (palette.isDark) {
-        palette.subtleBg
     } else {
-        Color(0xFFF8FAFC)
+        palette.subtleBg
     }
     val cardBorder = when {
         authBusy -> palette.warn.copy(alpha = 0.45f)

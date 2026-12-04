@@ -10,7 +10,7 @@ plugins {
     alias(libs.plugins.spw.workshop)
 }
 
-val pluginVersion = "1.3.0"
+val pluginVersion = "1.4.0"
 
 group = "com.spw.ai.assistant"
 version = pluginVersion
@@ -49,9 +49,24 @@ sourceSets {
 }
 
 tasks.processResources {
+    from(projectDir) {
+        include("LICENSE", "LICENSE-APACHE-2.0", "THIRD_PARTY_NOTICES.md")
+        into("META-INF")
+    }
     inputs.property("pluginVersion", pluginVersion)
     filesMatching("preference_config.json") {
         filter { line -> line.replace("__PLUGIN_VERSION__", pluginVersion) }
+    }
+    from("cli") {
+        include("aura.py", "aura.cmd", "RUNTIME-NOTICES.html")
+        into("cli")
+    }
+    val nativeCli = layout.projectDirectory.file("cli/target/release/aura.exe")
+    from(nativeCli) { into("cli") }
+    doFirst {
+        if (providers.gradleProperty("requireNativeCli").orNull == "true") {
+            check(nativeCli.asFile.isFile) { "发布前先 cargo build --release --locked --manifest-path cli/Cargo.toml" }
+        }
     }
 }
 
@@ -88,8 +103,21 @@ dependencies {
     testImplementation(libs.compose.ui)
 }
 
+val testHostSymbolVerifier = tasks.register<JavaExec>("testHostSymbolVerifier") {
+    group = "verification"
+    description = "Run offline reflection/Hook contract verifier fixtures with JDK 25"
+    javaLauncher.set(javaToolchains.launcherFor {
+        languageVersion.set(JavaLanguageVersion.of(25))
+    })
+    mainClass.set("scripts/VerifyHostSymbolsTest.java")
+    workingDir(layout.projectDirectory)
+    args(layout.projectDirectory.dir(".tmp/test-data").asFile.absolutePath)
+}
+
 tasks.test {
+    dependsOn(testHostSymbolVerifier)
     useJUnitPlatform()
+    systemProperty("aura.test.workspace", layout.projectDirectory.dir(".tmp/test-data").asFile.absolutePath)
 }
 
 spmod {

@@ -1,13 +1,13 @@
 {
   "configs": [
     {
-      "title": "AI 接口配置",
+      "title": "AI 配置",
       "config": "config.json",
       "preferences": [
         {
           "type": "button",
-          "title": "模型与预设管理",
-          "summary": "统一配置模型厂商、API Key、Base URL、多套预设与实时拉取可用模型（点击即可启用）",
+          "title": "模型管理与 Agent 接入",
+          "summary": "配置模型厂商、API Key、多套预设与实时拉取模型，或开启外部 Agent（CLI / MCP）本地控制接口",
           "arrow_type": "arrow",
           "on_click": "com.spw.ai.assistant.AiAssistantPlugin.openPresetAndModelSettings"
         },
@@ -32,6 +32,13 @@
           "default_value": true
         },
         {
+          "key": "ui.reduce_motion",
+          "type": "switch",
+          "title": "减少动效",
+          "summary": "关闭 Aura 的淡入淡出、展开、尺寸与按钮状态过渡，状态变化即时呈现。保存后生效。",
+          "default_value": false
+        },
+        {
           "key": "playback.auto_list_loop",
           "type": "switch",
           "title": "播放推荐歌单时自动切换为列表循环",
@@ -46,13 +53,26 @@
           "entries": ["5 首", "10 首", "15 首（默认）", "20 首", "25 首", "30 首", "40 首", "50 首"],
           "entry_values": ["5", "10", "15", "20", "25", "30", "40", "50"],
           "default_value": "15"
-        },
+        }
+      ]
+    },
+    {
+      "title": "关于 Aura",
+      "config": "config.json",
+      "preferences": [
         {
           "type": "button",
           "title": "检查更新",
           "summary": "当前版本 __PLUGIN_VERSION__ · 检查 GitHub Releases 最新版本",
           "arrow_type": "link",
           "on_click": "com.spw.ai.assistant.AiAssistantPlugin.checkForUpdates"
+        },
+        {
+          "type": "button",
+          "title": "意见反馈",
+          "summary": "前往 GitHub Issues 报告问题或提出建议",
+          "arrow_type": "link",
+          "on_click": "com.spw.ai.assistant.AiAssistantPlugin.openFeedback"
         }
       ]
     }

@@ -162,7 +162,7 @@ internal class ResponsesSseAccumulator {
             ResponsesFunctionCall(
                 callId = b.callId.ifBlank { "call_$idx" },
                 name = b.name,
-                arguments = b.arguments.toString().ifBlank { "{}" }
+                arguments = b.arguments.toString()
             )
         }
         return ResponsesStreamResult(
@@ -241,7 +241,9 @@ internal class OpenAiResponsesRunner(
         onDelta: (String) -> Unit,
         onReasoningDelta: (String) -> Unit = {},
         isCancelled: () -> Boolean,
-        onProposal: (PlaylistProposal) -> Unit
+        onProposal: (PlaylistProposal) -> Unit,
+        onPendingAction: (PendingHostAction) -> Unit = {},
+        onActivity: (ConversationActivity) -> Unit = {}
     ): LoopReply {
         val tools = convertToolsToResponsesFormat(toolRegistry.buildChatCompletionToolsSchema())
         val maxRounds = 6
@@ -264,7 +266,8 @@ internal class OpenAiResponsesRunner(
             val result = postResponsesStream(
                 settings = settings,
                 body = body,
-                onDelta = onDelta,
+                // 兼容未提供文本阶段的服务；工具轮次说明不先发布到正文。
+                onDelta = {},
                 onReasoning = { onStatus("正在深度思考...") },
                 onReasoningDelta = { piece ->
                     if (!roundReasoningStarted && allReasoning.isNotEmpty()) {
@@ -280,6 +283,7 @@ internal class OpenAiResponsesRunner(
             if (result.streamedText) anyStreamed = true
 
             if (result.functionCalls.isEmpty()) {
+                if (result.content.isNotEmpty()) onDelta(result.content)
                 return LoopReply(
                     text = result.content.ifEmpty { "已完成处理。" },
                     streamed = anyStreamed,
@@ -288,6 +292,7 @@ internal class OpenAiResponsesRunner(
             }
 
             if (result.content.isNotEmpty()) {
+                onActivity(ConversationActivity(result.content))
                 inputItems.add(
                     JSONObject()
                         .put("role", "assistant")
@@ -304,8 +309,15 @@ internal class OpenAiResponsesRunner(
                         .put("name", fc.name)
                         .put("arguments", fc.arguments)
                 )
-                val args = runCatching { JSONObject(fc.arguments) }.getOrDefault(JSONObject())
-                val toolResult = toolRegistry.executeTool(fc.name, args, onStatus, onProposal)
+                val args = parseToolArguments(fc.arguments)
+                val toolResult = if (args == null) INVALID_TOOL_ARGUMENTS else toolRegistry.executeTool(
+                    name = fc.name,
+                    args = args,
+                    onStatus = onStatus,
+                    onProposal = onProposal,
+                    onPendingAction = onPendingAction,
+                    onActivity = onActivity
+                )
                 inputItems.add(
                     JSONObject()
                         .put("type", "function_call_output")
@@ -423,6 +435,8 @@ internal fun convertToolsToResponsesFormat(chatCompletionTools: JSONArray): JSON
                 .put("type", "function")
                 .put("name", fn.optString("name"))
                 .put("description", fn.optString("description"))
+                // 定时工具转发目标工具的开放参数对象，不能被自动收紧为空对象。
+                .put("strict", false)
                 .put(
                     "parameters",
                     fn.optJSONObject("parameters") ?: JSONObject().put("type", "object").put("properties", JSONObject())

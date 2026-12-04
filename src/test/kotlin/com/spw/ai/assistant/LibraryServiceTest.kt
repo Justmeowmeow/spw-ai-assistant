@@ -7,6 +7,40 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class LibraryServiceTest {
+    @Test
+    fun `exact album query excludes similarly named albums and sorts known track numbers first`() {
+        val service = LibraryService({ true }, { listOf(
+            track("第二首", "歌手", album = " Album ").copy(number = 2),
+            track("重制曲目", "歌手", album = "Album Remastered").copy(number = 1),
+            track("第一首", "歌手", album = "album").copy(number = 1),
+            track("未知曲序", "歌手", album = "Album").copy(number = 0),
+            track("其他歌手", "别人", album = "Album").copy(number = 1)
+        ) })
+        val result = service.searchTracks(album = " ALBUM ", artist = "歌手")
+        assertEquals(listOf("#3", "#1", "#4"), result.lines().filter { it.startsWith("#") }.map { it.substringBefore(' ') })
+        assertTrue(result.contains("音轨:1"))
+        assertTrue(!result.contains("重制曲目") && !result.contains("其他歌手"))
+        assertTrue(service.searchTracks(album = "不存在").contains("未检索到"))
+    }
+
+
+    @Test
+    fun `welcome metadata follows current selection without loading library and respects permission`() {
+        var permitted = true
+        var current: MediaItem? = track("第一首", "歌手")
+        val service = LibraryService(
+            permissionChecker = { permitted }, tracksLoader = { error("欢迎页不应重新扫描曲库") },
+            currentMediaProvider = { current }
+        )
+        assertEquals("第一首", service.currentTrackForDisplay()?.title)
+        current = track("第二首", "另一位歌手")
+        assertEquals("第二首", service.currentTrackForDisplay()?.title)
+        current = null
+        assertEquals(null, service.currentTrackForDisplay())
+        current = track("无授权", "歌手")
+        permitted = false
+        assertEquals(null, service.currentTrackForDisplay())
+    }
 
     private fun track(
         title: String,

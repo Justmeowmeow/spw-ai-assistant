@@ -1,12 +1,42 @@
 package com.spw.ai.assistant
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.TextUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class MarkdownRendererTest {
+
+    @Test
+    fun `HTML manual exports the bundled content and opens only its local URI`() {
+        val directory = TestWorkspace.directory("html-manual-")
+        var opened: java.net.URI? = null
+        val path = EmbeddedUserManual.open(directory) { opened = it }
+        assertEquals(directory.resolve("index.html"), path)
+        assertEquals(path.toUri(), opened)
+        val html = java.nio.file.Files.readString(path)
+        val original = checkNotNull(javaClass.getResourceAsStream("/manual.html")).use { it.readBytes() }
+        assertTrue(original.contentEquals(java.nio.file.Files.readAllBytes(path)))
+        listOf("AI 能做什么", "原值 → 新值", "API Key", "USERPROFILE", "复制代码").forEach { assertTrue(html.contains(it), it) }
+        assertFalse(html.contains("id=\"search\""))
+        assertFalse(html.contains("querySelector('#search')"))
+        assertFalse(html.contains("__CHAPTERS__"))
+        assertFalse(Regex("<(?:script|link|img)[^>]+(?:src|href)=\"https?://").containsMatchIn(html))
+        assertTrue(html.contains("default-src 'none'"))
+    }
+
+    @Test
+    fun `HTML manual launch error preserves the exported file and propagates the failure`() {
+        val directory = TestWorkspace.directory("html-manual-open-failure-")
+        kotlin.test.assertFailsWith<java.io.IOException> {
+            EmbeddedUserManual.open(directory) { throw java.io.IOException("fixture") }
+        }
+        assertTrue(java.nio.file.Files.readString(directory.resolve("index.html")).startsWith("<!doctype html>"))
+    }
 
     @Test
     fun `parseMarkdownBlocks keeps plain prose as single TextBlock`() {
@@ -95,6 +125,7 @@ class MarkdownRendererTest {
     fun `renderMarkdownAnnotated styles inline code without SpanStyle background overlap`() {
         val palette = SpwPalette(
             isDark = true,
+            fontFamily = FontFamily.SansSerif,
             canvasBg = Color(0xFF232323),
             cardBg = Color(0x08FFFFFF),
             popupBg = Color(0xFF222224),
@@ -125,5 +156,14 @@ class MarkdownRendererTest {
         assertEquals("Carpenters 的 Hurting Each Other、Taylor 的 evermore", annotated.text)
         assertTrue(annotated.spanStyles.isNotEmpty())
         assertTrue(annotated.spanStyles.all { it.item.background == Color.Unspecified })
+
+        val mixed = renderMarkdownAnnotated("存的是 `西班牙语流行音乐`，倾向 `Latin / MandarinPop`。", palette)
+        assertEquals("存的是 西班牙语流行音乐，倾向 Latin / MandarinPop。", mixed.text)
+        assertTrue(mixed.spanStyles.all { it.item.fontFamily == palette.fontFamily })
+        assertTrue(mixed.spanStyles.all { it.item.fontSize == TextUnit.Unspecified })
+        assertTrue(mixed.spanStyles.all { it.item.background == Color.Unspecified })
+        assertEquals("保留 `反引号` 和 *星号*，内含 a`b。",
+            renderMarkdownAnnotated("保留 \\`反引号\\` 和 \\*星号\\*，内含 ``a`b``。", palette).text)
+        assertEquals("前 中间 后", renderMarkdownAnnotated("前** 中间 **后", palette).text)
     }
 }

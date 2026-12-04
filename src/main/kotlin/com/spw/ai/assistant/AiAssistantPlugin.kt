@@ -11,6 +11,13 @@ import com.xuncorp.spw.workshop.api.config.ConfigHelper
 import com.xuncorp.spw.workshop.api.config.ConfigManager
 import java.util.function.Consumer
 
+internal fun embeddedUiStatusMessage(state: EmbeddedUiHooks.InstallState?): String = when (state) {
+    null, EmbeddedUiHooks.InstallState.INACTIVE -> "Aura 尚未启动，请先启用插件"
+    EmbeddedUiHooks.InstallState.PERMISSION_DENIED -> "请授予 Aura「修改应用行为与界面」权限并重新启用插件"
+    EmbeddedUiHooks.InstallState.HOOK_FAILED -> "Aura 已获授权，但内嵌界面安装失败，请检查插件与 SPW 版本是否兼容；详情见 Aura 日志"
+    EmbeddedUiHooks.InstallState.ACTIVE -> "Aura 已启用"
+}
+
 class AiAssistantPlugin(
     pluginContext: PluginContext
 ) : SpwPlugin(pluginContext) {
@@ -25,11 +32,53 @@ class AiAssistantPlugin(
     override fun start() {
         val libraryService = LibraryService()
         val chatGptAuthService = ChatGptAuthService()
-        val openAiClient = OpenAiClient(libraryService, chatGptAuthService::getValidAccessToken)
+        val tools = AuraToolRegistry(libraryService)
+        val openAiClient = OpenAiClient(libraryService, tools, chatGptAuthService::getValidAccessToken)
         val dataStore = LocalDataStore()
 
-        val controller = EmbeddedUiController(libraryService, openAiClient, dataStore, chatGptAuthService)
+        val controller = EmbeddedUiController(libraryService, openAiClient, dataStore, chatGptAuthService,
+            conversationEngine = openAiClient, tools = tools)
         embeddedController = controller
+
+        val bridge = LocalBridgeServer(
+            toolRegistryProvider = { tools.forSnapshot(libraryService.snapshot(),
+                autoListLoop = controller.currentEffectiveSettings().autoSwitchToListLoop) },
+            libraryService = libraryService,
+            stateProvider = {
+                val status = tools.hostActions.readPlaybackStatus()
+                val settings = controller.activeSettingsForBridge()
+                org.json.JSONObject()
+                    .put("version", BuildInfo.VERSION)
+                    .put("trackCount", libraryService.getCachedCount())
+                    .put("hasLibraryPermission", libraryService.hasLibraryReadPermission())
+                    .put("isBusy", controller.isBusy)
+                    .put("activeProvider", settings.providerId)
+                    .put("activeModel", settings.model)
+                    .put("currentPlaying", libraryService.getCurrentPlayingSummary())
+                    .apply {
+                        if (status != null) {
+                            put(
+                                "playback",
+                                org.json.JSONObject()
+                                    .put("state", status.playerState)
+                                    .put("speed", status.playbackSpeed.toDouble())
+                                    .put("mode", status.modeName)
+                                    .put("modeLabel", status.modeLabel)
+                                    .put("currentIndex", status.currentIndex)
+                                    .put("queueSize", status.queueSize)
+                            )
+                        }
+                    }
+            },
+            chatHandler = { prompt -> controller.sendChatFromBridge(prompt) }
+        )
+        localBridgeServer = bridge
+        controller.onBridgeToggleRequest = { enabled ->
+            Thread({
+                runCatching { LocalBridgeServer.saveBridgeEnabled(enabled) }
+                syncBridgeState(enabled, notifyToast = true)
+            }, "spw-ai-bridge-toggle").apply { isDaemon = true }.start()
+        }
 
         val hooks = EmbeddedUiHooks(controller = controller)
         hooks.install()
@@ -41,16 +90,28 @@ class AiAssistantPlugin(
             configManager = mgr
         }
 
-        if (hooks.isEmbeddedActive) {
-            WorkshopApi.ui.toast("Aura 已启用", WorkshopApi.Ui.ToastType.Success)
-        } else {
-            WorkshopApi.ui.toast("请授予 Aura「修改应用行为与界面」权限以启用内嵌界面", WorkshopApi.Ui.ToastType.Warning)
+        // 在后台读取 ~/.spw-ai-assistant/bridge_settings.json（默认关闭，仅用户开启过才自启）
+        Thread({
+            runCatching {
+                if (LocalBridgeServer.loadBridgeEnabled()) {
+                    syncBridgeState(true, notifyToast = false)
+                }
+            }
+        }, "spw-ai-bridge-init").apply { isDaemon = true }.start()
+
+        runCatching {
+            WorkshopApi.ui.toast(
+                embeddedUiStatusMessage(hooks.installState),
+                if (hooks.isEmbeddedActive) WorkshopApi.Ui.ToastType.Success else WorkshopApi.Ui.ToastType.Warning
+            )
         }
     }
 
     override fun stop() {
         runCatching { configManager?.removeConfigChangeListener(configListener) }
         configManager = null
+        runCatching { localBridgeServer?.stop() }
+        localBridgeServer = null
         runCatching { embeddedHooks?.uninstall() }
         embeddedHooks = null
         runCatching { embeddedController?.dispose() }
@@ -65,20 +126,65 @@ class AiAssistantPlugin(
         @Volatile
         private var embeddedHooks: EmbeddedUiHooks? = null
 
+        @Volatile
+        private var localBridgeServer: LocalBridgeServer? = null
+
+        private fun syncBridgeState(enabled: Boolean, notifyToast: Boolean) {
+            val bridge = localBridgeServer ?: return
+            if (enabled) {
+                if (bridge.isRunning) {
+                    embeddedController?.updateBridgeRuntimeState(true, bridge.activePort)
+                    return
+                }
+                bridge.start().fold(
+                    onSuccess = { port ->
+                        embeddedController?.updateBridgeRuntimeState(true, port)
+                        AuraLog.info("LocalBridgeServer 已启动：127.0.0.1:$port")
+                        if (notifyToast) {
+                            WorkshopApi.ui.toast(
+                                "Aura 外部 CLI 接口已开启（127.0.0.1:$port）",
+                                WorkshopApi.Ui.ToastType.Success
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        embeddedController?.updateBridgeRuntimeState(false, 0)
+                        AuraLog.warn("LocalBridgeServer 启动失败", err)
+                        if (notifyToast) {
+                            WorkshopApi.ui.toast(
+                                "外部 CLI 接口启动失败：${err.message ?: err.javaClass.simpleName}",
+                                WorkshopApi.Ui.ToastType.Error
+                            )
+                        }
+                    }
+                )
+            } else {
+                if (!bridge.isRunning) {
+                    embeddedController?.updateBridgeRuntimeState(false, 0)
+                    return
+                }
+                bridge.stop()
+                embeddedController?.updateBridgeRuntimeState(false, 0)
+                AuraLog.info("LocalBridgeServer 已关闭")
+                if (notifyToast) {
+                    WorkshopApi.ui.toast("Aura 外部 CLI 接口已关闭", WorkshopApi.Ui.ToastType.Success)
+                }
+            }
+        }
+
         @JvmStatic
         @JvmName("openPresetAndModelSettings")
         fun openPresetAndModelSettings() {
             val hooks = embeddedHooks
             val controller = embeddedController
             if (hooks?.isEmbeddedActive == true && controller != null) {
-                hooks.ensureHostContentHideHookInstalled()
-                controller.openWithSettings()
+                // 从 SPW 插件配置页进入时，仅在当前配置页上方弹出遮罩与弹窗，不切换到 Aura 对话页
+                controller.openSettingsOverlay(tab = "models")
                 return
             }
-            WorkshopApi.ui.toast(
-                "请先授予 Aura「修改应用行为与界面」权限并重新启用插件",
-                WorkshopApi.Ui.ToastType.Warning
-            )
+            runCatching {
+                WorkshopApi.ui.toast(embeddedUiStatusMessage(hooks?.installState), WorkshopApi.Ui.ToastType.Warning)
+            }
         }
 
         @JvmStatic
@@ -90,6 +196,28 @@ class AiAssistantPlugin(
                 return
             }
             controller.testConnectionFromHostSettings()
+        }
+
+        @JvmStatic
+        @JvmName("openFeedback")
+        fun openFeedback() {
+            try {
+                java.awt.Desktop.getDesktop().browse(java.net.URI(FEEDBACK_PAGE_URL))
+            } catch (error: java.io.IOException) {
+                reportFeedbackOpenFailure(error)
+            } catch (error: UnsupportedOperationException) {
+                reportFeedbackOpenFailure(error)
+            } catch (error: SecurityException) {
+                reportFeedbackOpenFailure(error)
+            }
+        }
+
+        private fun reportFeedbackOpenFailure(error: Exception) {
+            AuraLog.warn("打开意见反馈失败（${error.javaClass.simpleName}）")
+            WorkshopApi.ui.toast(
+                "无法打开浏览器，请手动访问 $FEEDBACK_PAGE_URL",
+                WorkshopApi.Ui.ToastType.Warning
+            )
         }
 
         @JvmStatic
@@ -189,5 +317,6 @@ class AiAssistantPlugin(
 
         private const val LATEST_RELEASE_WEB_URL = "https://github.com/Justmeowmeow/spw-ai-assistant/releases/latest"
         private const val RELEASES_PAGE_URL = "https://github.com/Justmeowmeow/spw-ai-assistant/releases"
+        private const val FEEDBACK_PAGE_URL = "https://github.com/Justmeowmeow/spw-ai-assistant/issues"
     }
 }

@@ -1,6 +1,9 @@
 package com.spw.ai.assistant
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -365,18 +368,14 @@ internal fun ChevronIcon(
     expanded: Boolean,
     color: Color
 ) {
-    Canvas(modifier = Modifier.size(width = 10.dp, height = 6.dp)) {
+    val rotation by animateFloatAsState(if (expanded) 180f else 0f, auraTween(100))
+    Canvas(modifier = Modifier.size(width = 10.dp, height = 6.dp).graphicsLayer { rotationZ = rotation }) {
         val stroke = (size.height * 0.24f).coerceAtLeast(1.5f)
         val w = size.width
         val h = size.height
         val inset = stroke * 0.6f
-        if (expanded) {
-            drawLine(color, Offset(inset, h - inset), Offset(w / 2f, inset), strokeWidth = stroke, cap = StrokeCap.Round)
-            drawLine(color, Offset(w / 2f, inset), Offset(w - inset, h - inset), strokeWidth = stroke, cap = StrokeCap.Round)
-        } else {
-            drawLine(color, Offset(inset, inset), Offset(w / 2f, h - inset), strokeWidth = stroke, cap = StrokeCap.Round)
-            drawLine(color, Offset(w / 2f, h - inset), Offset(w - inset, inset), strokeWidth = stroke, cap = StrokeCap.Round)
-        }
+        drawLine(color, Offset(inset, inset), Offset(w / 2f, h - inset), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(w / 2f, h - inset), Offset(w - inset, inset), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 
@@ -799,5 +798,38 @@ internal fun PlusCircleIcon(
         )
         drawLine(color, Offset(w * 0.5f, h * 0.32f), Offset(w * 0.5f, h * 0.68f), strokeWidth = stroke, cap = StrokeCap.Round)
         drawLine(color, Offset(w * 0.32f, h * 0.5f), Offset(w * 0.68f, h * 0.5f), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+/** 回到底部向下箭头矢量图标（对话列表悬浮快捷按钮） */
+@Composable
+internal fun ScrollToBottomIcon(
+    color: Color,
+    size: Dp = 16.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.115f).coerceAtLeast(1.5f)
+        // 垂直箭杆
+        drawLine(
+            color = color,
+            start = Offset(w * 0.5f, h * 0.22f),
+            end = Offset(w * 0.5f, h * 0.74f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        // 向下双翼箭头
+        val arrowHead = newComposePath().apply {
+            moveTo(w * 0.25f, h * 0.52f)
+            lineTo(w * 0.5f, h * 0.77f)
+            lineTo(w * 0.75f, h * 0.52f)
+        }
+        drawPath(
+            path = arrowHead,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
     }
 }

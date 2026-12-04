@@ -1,6 +1,7 @@
 package com.spw.ai.assistant
 
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
+import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.LyricsLine
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.PluginPermissionDeniedException
 import com.xuncorp.spw.workshop.api.WorkshopApi
@@ -18,6 +19,7 @@ data class TrackEntry(
     fun formatCompact(): String {
         val extras = buildList {
             if (item.album.isNotBlank()) add("专辑:${item.album}")
+            if (item.number > 0) add("音轨:${item.number}")
             if (item.genre.isNotBlank()) add("曲风:${item.genre}")
             if (item.year > 0) add("年份:${item.year}")
             if (item.duration > 0) add(formatDuration(item.duration))
@@ -49,27 +51,59 @@ class LibraryService(
             .get(30, TimeUnit.SECONDS)
     },
     private val currentMediaProvider: () -> MediaItem? = {
-        runCatching { WorkshopApi.playback.getCurrentMediaItem() }.getOrNull()
+        WorkshopApi.playback.getCurrentMediaItem()
     },
     private val isPlayingProvider: () -> Boolean = {
-        runCatching { WorkshopApi.playback.isPlaying() }.getOrDefault(false)
+        WorkshopApi.playback.isPlaying()
     },
     private val queueSnapshotProvider: () -> HostQueueSnapshot? = {
         SpwPlaybackQueueBridge.readCurrentQueue()
     },
     private val behaviorSnapshotProvider: () -> HostBehaviorSnapshot? = {
         SpwHostDataBridge.readListeningBehavior()
-    }
+    },
+    private val lyricsProvider: () -> List<LyricsLine> = { WorkshopApi.playback.getLyricsLines() },
+    private val lyricsPositionProvider: () -> Long? = { SpwPlaybackQueueBridge.readLyricsPosition() }
 ) {
     @Volatile
-    private var cachedTracks: List<TrackEntry> = emptyList()
+    private var librarySnapshot = LibrarySnapshot(emptyList())
+    private var loaded = false
+    private var frozen = false
+    private val cachedTracks: List<TrackEntry> get() = librarySnapshot.tracks
+
+    internal fun snapshot(): LibrarySnapshot = librarySnapshot
+
+    internal fun forSnapshot(snapshot: LibrarySnapshot): LibraryService = LibraryService(
+        permissionChecker, tracksLoader, currentMediaProvider, isPlayingProvider, queueSnapshotProvider, behaviorSnapshotProvider,
+        lyricsProvider, lyricsPositionProvider
+    ).also {
+        it.librarySnapshot = snapshot
+        it.loaded = true
+        it.frozen = true
+    }
 
     fun hasLibraryReadPermission(): Boolean = permissionChecker()
 
     fun getCachedCount(): Int = cachedTracks.size
 
+    internal fun currentTrackForDisplay(): SavedPlaylistTrack? =
+        if (hasLibraryReadPermission()) readPlaybackQuery("当前歌曲", currentMediaProvider).getOrNull()?.let(SavedPlaylistTrack::fromMediaItem) else null
+
+    private fun <T> readPlaybackQuery(label: String, query: () -> T): Result<T> = try {
+        Result.success(query())
+    } catch (error: Exception) {
+        if (error is InterruptedException) Thread.currentThread().interrupt()
+        AuraLog.warnOnce("playback-query:$label:${error.javaClass.name}", "$label 读取失败（${error.javaClass.simpleName}）")
+        Result.failure(error)
+    } catch (error: LinkageError) {
+        // 宿主升级可能使只读 API 无法链接；不能将这种不可用报告成空歌曲或暂停。
+        AuraLog.warnOnce("playback-query:$label:${error.javaClass.name}", "$label 宿主接口不兼容（${error.javaClass.simpleName}）")
+        Result.failure(error)
+    }
+
+    @Synchronized
     fun ensureLoaded(forceRefresh: Boolean = false): List<TrackEntry> {
-        if (!forceRefresh && cachedTracks.isNotEmpty()) {
+        if (loaded && (!forceRefresh || frozen)) {
             return cachedTracks
         }
         if (!hasLibraryReadPermission()) {
@@ -79,6 +113,7 @@ class LibraryService(
             tracksLoader()
         } catch (e: Exception) {
             val cause = (e as? CompletionException)?.cause ?: e.cause ?: e
+            if (e is InterruptedException || cause is InterruptedException) Thread.currentThread().interrupt()
             if (cause is PluginPermissionDeniedException) {
                 throw IllegalStateException("曲库读取权限被拒绝，请在插件设置中启用 LIBRARY_READ 权限。", cause)
             }
@@ -88,7 +123,8 @@ class LibraryService(
         val entries = items
             .filter { it.path.isNotBlank() }
             .mapIndexed { idx, mediaItem -> TrackEntry(idx + 1, mediaItem) }
-        cachedTracks = entries
+        librarySnapshot = LibrarySnapshot(entries)
+        loaded = true
         return entries
     }
 
@@ -99,14 +135,7 @@ class LibraryService(
     }
 
     fun resolveIndices(indices: List<Int>): List<TrackEntry> {
-        val seen = LinkedHashSet<Int>()
-        val result = mutableListOf<TrackEntry>()
-        for (idx in indices) {
-            if (seen.add(idx)) {
-                getTrackByIndex(idx)?.let(result::add)
-            }
-        }
-        return result
+        return librarySnapshot.resolve(indices)
     }
 
     fun buildLibrarySummary(): String {
@@ -187,16 +216,18 @@ class LibraryService(
         if (!hasLibraryReadPermission()) {
             return "未授予曲库读取权限，无法读取当前播放歌曲信息。"
         }
-        val current = currentMediaProvider()
+        val current = readPlaybackQuery("当前歌曲", currentMediaProvider).getOrElse {
+            return "当前歌曲信息不可用，无法确认是否选中或正在播放；请检查宿主兼容性与曲库权限。"
+        }
             ?: return "当前没有正在播放或选中的歌曲。"
-        val isPlaying = isPlayingProvider()
+        val isPlaying = readPlaybackQuery("播放状态", isPlayingProvider).getOrNull()
         val matchedIndex = cachedTracks.firstOrNull {
             (current.id.isNotBlank() && it.item.id == current.id) || it.item.path == current.path
         }?.index
 
         val sb = StringBuilder()
         sb.appendLine("=== 当前播放状态 ===")
-        sb.appendLine("播放状态：${if (isPlaying) "正在播放" else "已暂停"}")
+        sb.appendLine("播放状态：${when (isPlaying) { true -> "正在播放"; false -> "已暂停"; null -> "不可用，无法确认播停状态" }}")
         if (matchedIndex != null) {
             sb.appendLine("曲库编号：#$matchedIndex")
         }
@@ -208,7 +239,10 @@ class LibraryService(
         if (current.duration > 0) sb.appendLine("时长：${TrackEntry.formatDuration(current.duration)}")
         sb.appendLine("是否喜欢：${if (current.isFavorite) "是" else "否"}")
 
-        val lyrics = runCatching { WorkshopApi.playback.getLyricsLines() }.getOrDefault(emptyList())
+        val lyrics = readPlaybackQuery("歌词", lyricsProvider).getOrElse {
+            sb.appendLine("歌词读取不可用，无法确认是否存在歌词。")
+            emptyList()
+        }
         if (lyrics.isNotEmpty()) {
             sb.appendLine("歌词片段（前 ${min(35, lyrics.size)} 行）：")
             lyrics.take(35).forEach { line ->
@@ -226,6 +260,56 @@ class LibraryService(
         return sb.toString()
     }
 
+    fun getLyricsSummary(mode: String, startLine: Int, limit: Int, fromMs: Long?, toMs: Long?, context: Int,
+                         includeTranslation: Boolean): Result<String> = readPlaybackQuery("歌词查询") {
+        check(hasLibraryReadPermission()) { "未授予曲库读取权限，无法查询歌词。" }
+        val current = currentMediaProvider() ?: return@readPlaybackQuery "当前没有选中的歌曲。"
+        val lines = lyricsProvider().withIndex().filter { it.value.pureMainText.isNotBlank() || !it.value.pureSubText.isNullOrBlank() }
+        val position = if (mode == "current") lyricsPositionProvider() ?: error("当前歌词时间不可用，请改用 all 分页或 range 时间范围。") else null
+        val after = currentMediaProvider()
+        check(current.id == after?.id && current.path == after.path) { "查询期间歌曲已变化，请重新查询歌词。" }
+        if (lines.isEmpty()) return@readPlaybackQuery "《${current.title}》暂无可读取的歌词。"
+        if (mode != "all" && lines.none { it.value.startTime > 0 || it.value.endTime > 0 })
+            return@readPlaybackQuery "《${current.title}》歌词没有时间信息，请使用 all 分页查询。"
+        val filtered = when (mode) {
+            "current" -> {
+                val active = lines.indexOfLast { it.value.startTime <= position!! }
+                if (active < 0) return@readPlaybackQuery "《${current.title}》尚未进入第一句歌词，请使用 all 查看。"
+                val line = lines[active].value
+                val end = line.endTime.takeIf { it > line.startTime } ?: lines.getOrNull(active + 1)?.value?.startTime
+                if (end != null && position!! >= end) return@readPlaybackQuery "《${current.title}》当前为歌词间奏或已唱完，可用 range 或 all 查询。"
+                lines.subList((active - context).coerceAtLeast(0), (active + context + 1).coerceAtMost(lines.size))
+            }
+            "range" -> lines.filterIndexed { index, line ->
+                val start = line.value.startTime
+                val end = line.value.endTime.takeIf { it > start } ?: lines.getOrNull(index + 1)?.value?.startTime ?: start
+                start < toMs!! && (end > fromMs!! || (end == start && start >= fromMs))
+            }
+            else -> lines
+        }
+        if (filtered.isEmpty()) return@readPlaybackQuery "《${current.title}》在指定范围内没有歌词。"
+        val page = filtered.drop(startLine - 1).take(limit)
+        val sb = StringBuilder("《${current.title}》 - ${current.artist}，模式 $mode，范围内共 ${filtered.size} 行。\n")
+        position?.let { sb.appendLine("歌词时间：${it}ms；当前行以 ▶ 标记。") }
+        var emitted = 0
+        for ((index, line) in page) {
+            val active = position != null && line.startTime <= position &&
+                (line.endTime <= line.startTime || position < line.endTime) &&
+                lines.lastOrNull { it.value.startTime <= position }?.index == index
+            fun bounded(text: String): String = if (text.length > 1000) text.take(1000) + "…[本行截断]" else text
+            val main = bounded(line.pureMainText)
+            val sub = if (includeTranslation) bounded(line.pureSubText.orEmpty()) else ""
+            val text = "${if (active) "▶" else " "} #${index + 1} [${line.startTime}–${line.endTime}ms] $main${if (sub.isNotBlank()) " / $sub" else ""}\n"
+            if (sb.length + text.length > 11_800) break
+            sb.append(text)
+            emitted++
+        }
+        val next = startLine - 1 + emitted
+        if (next < filtered.size) sb.append("尚有后续歌词；保持相同 mode/时间范围，以 start_line=${next + 1} 继续。")
+        else if (page.isEmpty()) sb.append("start_line 超出范围，请根据总行数调整。")
+        sb.toString().trimEnd()
+    }
+
     fun searchTracks(
         query: String? = null,
         artist: String? = null,
@@ -233,7 +317,8 @@ class LibraryService(
         yearFrom: Int? = null,
         yearTo: Int? = null,
         favoritesOnly: Boolean = false,
-        limit: Int = 50
+        limit: Int = 50,
+        album: String? = null
     ): String {
         val tracks = ensureLoaded()
         val safeLimit = limit.coerceIn(1, 80)
@@ -245,6 +330,7 @@ class LibraryService(
             .distinct()
         val artistLower = artist.orEmpty().trim().lowercase()
         val genreLower = genre.orEmpty().trim().lowercase()
+        val albumName = album.orEmpty().trim()
 
         data class ScoredEntry(
             val entry: TrackEntry,
@@ -255,6 +341,7 @@ class LibraryService(
 
         val matched = tracks.mapNotNull { entry ->
             val item = entry.item
+            if (albumName.isNotEmpty() && !item.album.trim().equals(albumName, ignoreCase = true)) return@mapNotNull null
             if (favoritesOnly && !item.isFavorite) return@mapNotNull null
             if (yearFrom != null && (item.year <= 0 || item.year < yearFrom)) return@mapNotNull null
             if (yearTo != null && (item.year <= 0 || item.year > yearTo)) return@mapNotNull null
@@ -287,7 +374,10 @@ class LibraryService(
             return "未检索到符合条件的歌曲。可以尝试放宽关键词、去掉曲风/年份限制，或调用 sample_tracks 随机浏览曲库。"
         }
 
-        val ordered = if (qTokens.isNotEmpty()) {
+        val ordered = if (albumName.isNotEmpty()) {
+            matched.map { it.entry }.sortedWith(compareBy<TrackEntry> { it.item.number.takeIf { n -> n > 0 } ?: Int.MAX_VALUE }
+                .thenBy { it.index })
+        } else if (qTokens.isNotEmpty()) {
             matched.sortedWith(
                 compareByDescending<ScoredEntry> { it.allMatched }
                     .thenByDescending { it.tokenHits }

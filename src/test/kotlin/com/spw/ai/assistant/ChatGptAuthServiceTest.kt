@@ -13,7 +13,7 @@ class ChatGptAuthServiceTest {
 
     @Test
     fun `first time authorize url uses dynamic_agent_client and required SIWC scopes`() {
-        val dir = Files.createTempDirectory("aura-siwc-test")
+        val dir = TestWorkspace.directory("aura-siwc-test")
         try {
             val service = ChatGptAuthService(dir)
             val state = service.loadState()
@@ -40,13 +40,13 @@ class ChatGptAuthServiceTest {
             assertTrue(params["scope"].orEmpty().contains("chatgpt.tokens.use.direct"))
             assertTrue(params["scope"].orEmpty().contains("offline_access"))
         } finally {
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `subsequent authorize url reuses persisted issued client_id`() {
-        val dir = Files.createTempDirectory("aura-siwc-reuse")
+        val dir = TestWorkspace.directory("aura-siwc-reuse")
         try {
             val service = ChatGptAuthService(dir)
             val url = service.buildAuthorizeUrl(
@@ -71,13 +71,13 @@ class ChatGptAuthServiceTest {
                 ChatGptAuthService.extractIssuedClientId(mapOf("client_id" to "oaiapp_fallback"))
             )
         } finally {
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `mergeTokenResponse persists rotated tokens and decodes id_token profile`() {
-        val dir = Files.createTempDirectory("aura-siwc-token")
+        val dir = TestWorkspace.directory("aura-siwc-token")
         try {
             val service = ChatGptAuthService(dir)
             val initial = service.loadState()
@@ -112,7 +112,7 @@ class ChatGptAuthServiceTest {
             assertEquals(initial.extAgentHostId, afterSignOut.extAgentHostId)
             assertEquals("oaiapp_abc999", afterSignOut.clientId)
         } finally {
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 

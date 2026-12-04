@@ -13,7 +13,8 @@ internal data class StreamCompletionResult(
     val content: String,
     val toolCalls: JSONArray?,
     val streamedText: Boolean,
-    val reasoning: String = ""
+    val reasoning: String = "",
+    val hasUnparsedToolMarkup: Boolean = false
 )
 
 internal data class LoopReply(
@@ -21,6 +22,48 @@ internal data class LoopReply(
     val streamed: Boolean,
     val reasoning: String = ""
 )
+
+internal const val UNPARSED_TOOL_NOTICE = "模型返回了无法识别的工具调用格式，这些调用没有执行。请先核实已有的操作结果与确认卡片，不要重复提交已完成的操作。"
+
+/** 只隔离已知协议标记，不将正文中的标记或参数解释为可执行工具。 */
+internal class ChatCompletionText(private val onDelta: (String) -> Unit) {
+    private val markers = listOf("<｜DSML｜", "<|DSML|")
+    private val pending = StringBuilder()
+    private val content = StringBuilder()
+    private var malformed = false
+
+    fun append(piece: String) {
+        if (malformed) return
+        pending.append(piece)
+        val start = markers.map { pending.indexOf(it) }.filter { it >= 0 }.minOrNull()
+        if (start != null) {
+            emit(pending.substring(0, start))
+            pending.setLength(0)
+            malformed = true
+            return
+        }
+        // SSE 可在标记中间分帧，仅暂存可能构成标记的短后缀，普通正文继续流式。
+        val held = markers.maxOf { marker ->
+            (1 until marker.length).lastOrNull { pending.endsWith(marker.take(it)) } ?: 0
+        }
+        val ready = pending.length - held
+        emit(pending.substring(0, ready))
+        pending.delete(0, ready)
+    }
+
+    fun finish(result: StreamCompletionResult): StreamCompletionResult {
+        if (pending.length >= 6) malformed = true // 流在 DSML 标记内部结束，同样不可展示成正常回复。
+        if (!malformed) emit(pending.toString())
+        pending.setLength(0)
+        return result.copy(content = content.toString().trim(), hasUnparsedToolMarkup = malformed)
+    }
+
+    private fun emit(piece: String) {
+        if (piece.isEmpty()) return
+        content.append(piece)
+        onDelta(piece)
+    }
+}
 
 /**
  * 解析标准 OpenAI Chat Completions SSE 增量流（兼容 DeepSeek/Qwen/Kimi `reasoning_content`、`reasoning` 与分片 `tool_calls`）。
@@ -115,7 +158,7 @@ internal class SseAccumulator {
                                 "function",
                                 JSONObject()
                                     .put("name", b.name)
-                                    .put("arguments", b.arguments.toString().ifBlank { "{}" })
+                                    .put("arguments", b.arguments.toString())
                             )
                     )
                 }
@@ -134,19 +177,23 @@ internal class SseAccumulator {
  * 纯 JDK `HttpURLConnection` 传输层，被 Chat Completions、Responses API 与 Anthropic Messages API 共用，
  * 统一管理连接超时、鉴权头、JSON 读写、错误信息抽取与活跃流式连接中断。
  */
-internal class LlmHttpTransport {
+internal class LlmHttpTransport(private val cancellation: RequestCancellation? = null) {
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+
+    init {
+        cancellation?.onCancel { runCatching { activeConnection.getAndSet(null)?.disconnect() } }
+    }
 
     fun setActiveConnection(conn: HttpURLConnection) {
         activeConnection.set(conn)
+        if (cancellation?.isCancelled == true) {
+            conn.disconnect()
+            cancellation.check()
+        }
     }
 
     fun clearActiveConnection(conn: HttpURLConnection) {
         activeConnection.compareAndSet(conn, null)
-    }
-
-    fun cancelActiveConnection() {
-        runCatching { activeConnection.getAndSet(null)?.disconnect() }
     }
 
     fun openConnection(
@@ -159,6 +206,7 @@ internal class LlmHttpTransport {
         useBearerAuth: Boolean = true,
         extraHeaders: Map<String, String> = emptyMap()
     ): HttpURLConnection {
+        cancellation?.check()
         val conn = URI.create(url).toURL().openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = connectTimeoutMs
@@ -175,6 +223,7 @@ internal class LlmHttpTransport {
         for ((k, v) in extraHeaders) {
             conn.setRequestProperty(k, v)
         }
+        setActiveConnection(conn)
         return conn
     }
 
@@ -202,6 +251,7 @@ internal class LlmHttpTransport {
     }
 
     fun checkCancelled(isCancelled: () -> Boolean) {
+        cancellation?.check()
         if (isCancelled() || Thread.currentThread().isInterrupted) {
             throw InterruptedException("请求已取消")
         }

@@ -53,6 +53,7 @@ internal fun EmbeddedSettingsModal(
     onDismiss: () -> Unit
 ) {
     val initialPreset = controller.activePreset()
+    var activeTab by remember(controller.settingsInitialTab) { mutableStateOf(controller.settingsInitialTab) }
 
     var editingId by remember { mutableStateOf(initialPreset.id) }
     var name by remember { mutableStateOf(initialPreset.name) }
@@ -210,7 +211,7 @@ internal fun EmbeddedSettingsModal(
                 ) {
                     AiMusicIcon(size = 20.dp)
                     BasicText(
-                        text = "Aura · 模型与预设管理",
+                        text = if (activeTab == "agent") "Aura · Agent 接入" else "Aura · 模型管理",
                         style = TextStyle(
                             fontFamily = palette.fontFamily,
                             color = palette.textPrimary,
@@ -222,8 +223,68 @@ internal fun EmbeddedSettingsModal(
                 GhostButton("关闭", palette, onClick = { requestClose() })
             }
 
+            Spacer(Modifier.height(10.dp))
+
+            // 顶部分栏：模型管理 | Agent 接入（参考 Amane 清晰下划线标签栏）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("models" to "模型管理", "agent" to "Agent 接入").forEach { (tabId, label) ->
+                    val selected = activeTab == tabId
+                    Column(
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember(tabId) { MutableInteractionSource() },
+                                indication = null
+                            ) { activeTab = tabId }
+                            .padding(bottom = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        BasicText(
+                            text = label,
+                            style = TextStyle(
+                                fontFamily = palette.fontFamily,
+                                color = if (selected) palette.accentText else palette.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(64.dp)
+                                .height(2.dp)
+                                .background(if (selected) palette.accent else Color.Transparent)
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(palette.borderSubtle)
+            )
+
             Spacer(Modifier.height(12.dp))
 
+            if (controller.storageWarnings.isNotEmpty()) {
+                BasicText(
+                    controller.storageWarnings.joinToString("\n"),
+                    style = TextStyle(fontFamily = palette.fontFamily, color = palette.warn, fontSize = 12.sp, lineHeight = 18.sp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                )
+            }
+
+            if (activeTab == "agent") {
+                EmbeddedAgentAccessPanel(
+                    controller = controller,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
             val presetRowScroll = rememberScrollState()
             HorizontalDragRow(
                 scrollState = presetRowScroll,
@@ -419,6 +480,7 @@ internal fun EmbeddedSettingsModal(
                 ) {
                     saveCurrentAndDismiss(shouldDismiss = true)
                 }
+            }
             }
             }
         }

@@ -7,10 +7,61 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class LocalDataStoreTest {
+    @Test
+    fun `metadata history keeps readable preview but never restores execution arguments or authority`() {
+        val dir = TestWorkspace.directory("metadata-preview-store-")
+        val details = listOf(MetadataTrackPreview(1, "曲名", "艺术家", "C:/fixture.flac",
+            listOf(MetadataFieldChange(MetadataField.GENRE, listOf("Jazz", "Soul"), "Pop"))))
+        val action = PendingHostAction(toolName = "edit_track_metadata", title = "编辑标签", summary = "原值 → 新值",
+            argsJson = "must-not-restore", metadataPreview = details,
+            reviewDetails = "曲名：原路径 → 新路径", coverPreview = "fixture-thumbnail")
+        val store = LocalDataStore(dir)
+        val result = MetadataBatchResult(listOf(MetadataTrackResult(1, MetadataWriteStatus.VERIFIED, "已写入并核实")), "曲库刷新失败")
+        store.saveChatSessions(ChatSessionsState("s", listOf(ChatSession("s", "标签", 1L, emptyList(), listOf(
+            ChatDisplayMessage("Aura", "预览", "assistant", pendingActions = listOf(action,
+                action.copy(id = "completed", status = PendingHostActionStatus.FAILED, metadataResult = result))))))))
+        val actions = store.loadChatSessions().activeSession()!!.displayMessages.single().pendingActions
+        val restored = actions.first()
+        assertEquals(details, restored.metadataPreview)
+        assertEquals(action.reviewDetails, restored.reviewDetails)
+        assertEquals(action.coverPreview, restored.coverPreview)
+        assertEquals(PendingHostActionStatus.EXPIRED, restored.status)
+        assertEquals("", restored.argsJson)
+        assertEquals(null, restored.metadataResult)
+        assertEquals(result, actions.last().metadataResult)
+        assertEquals(details, actions.last().metadataPreview)
+        assertEquals(PendingHostActionStatus.FAILED, actions.last().status)
+        assertEquals("", actions.last().argsJson)
+        assertTrue(!Files.readString(dir.resolve("chat_history.json")).contains("must-not-restore"))
+    }
+    @Test
+    fun `activity summaries round trip and interrupted tools restore as unknown without capabilities`() {
+        val dir = TestWorkspace.directory("activity-store-")
+        val activities = listOf(
+            ConversationActivity("先查专辑。"),
+            ConversationActivity("检索歌曲", "read", "search_tracks"),
+            ConversationActivity("播放控制", "write", "control_playback", ActivityStatus.RUNNING)
+        )
+        val store = LocalDataStore(dir)
+        val session = ChatSession("session", "专辑", 1000L, emptyList(), listOf(
+            ChatDisplayMessage("Aura", "", "assistant", reasoningDurationMs = 7800L, activities = activities),
+            ChatDisplayMessage("Aura", "旧记录", "assistant", reasoning = "旧思考")
+        ))
+        store.saveChatSessions(ChatSessionsState("session", listOf(session)))
+        val reloaded = store.loadChatSessions().activeSession()!!.displayMessages
+        assertEquals(activities.take(2), reloaded[0].activities.take(2))
+        assertEquals(ActivityStatus.UNKNOWN, reloaded[0].activities.last().status)
+        assertEquals(7800L, reloaded[0].reasoningDurationMs)
+        assertTrue(reloaded[1].activities.isEmpty())
+        assertEquals("旧思考", reloaded[1].reasoning)
+        val raw = Files.readString(dir.resolve("chat_history.json"))
+        assertTrue(!raw.contains("argsJson") && !raw.contains("execute"))
+    }
+
 
     @Test
     fun `presets lifecycle seeds default, upserts, switches active, and protects last preset`() {
-        val dir = Files.createTempDirectory("spw-store-presets")
+        val dir = TestWorkspace.directory("spw-store-presets")
         try {
             val store = LocalDataStore(dir)
             val fallback = AiSettings(
@@ -48,13 +99,13 @@ class LocalDataStoreTest {
             val stillOne = store.deletePreset(afterDelete, afterDelete.activePresetId)
             assertEquals(1, stillOne.presets.size)
         } finally {
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `chat history persists and clears cleanly`() {
-        val dir = Files.createTempDirectory("spw-store-chat")
+        val dir = TestWorkspace.directory("spw-store-chat")
         try {
             val store = LocalDataStore(dir)
             val llm = listOf(
@@ -77,13 +128,13 @@ class LocalDataStoreTest {
             assertTrue(empty.llmHistory.isEmpty())
             assertTrue(empty.displayMessages.isEmpty())
         } finally {
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `persisted json includes schemaVersion and remains backward compatible with legacy files`() {
-        val dir = Files.createTempDirectory("spw-store-schema")
+        val dir = TestWorkspace.directory("spw-store-schema")
         try {
             val store = LocalDataStore(dir)
             val fallback = AiSettings(
@@ -124,13 +175,13 @@ class LocalDataStoreTest {
             assertEquals("legacy-1", loadedLegacy.activePresetId)
             assertEquals("Legacy DeepSeek", loadedLegacy.activePreset().name)
         } finally {
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `multi-session persistence migrates legacy v1 chat history and preserves reasoning`() {
-        val dir = Files.createTempDirectory("spw-store-multisession")
+        val dir = TestWorkspace.directory("spw-store-multisession")
         try {
             val store = LocalDataStore(dir)
             // 1. 写入旧版 v1 单会话 chat_history.json
@@ -173,7 +224,7 @@ class LocalDataStoreTest {
             assertEquals("sess-2", reloaded.activeSessionId)
             assertEquals("先筛选收藏且播放次数为 0 的曲目", reloaded.activeSession()!!.displayMessages[1].reasoning)
         } finally {
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 }

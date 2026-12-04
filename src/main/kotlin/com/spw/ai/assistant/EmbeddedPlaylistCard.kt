@@ -1,7 +1,6 @@
 package com.spw.ai.assistant
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,15 +14,19 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -48,155 +50,132 @@ internal fun PlaylistActionBanner(
     onAppendQueue: () -> Unit = {},
     onSaveNativePlaylist: () -> Unit = {},
     onPlayTrackNext: (SavedPlaylistTrack) -> Unit = {},
-    onRemoveTrack: (Int) -> Unit = {}
+    onRemoveTrack: (Int) -> Unit = {},
+    artworkLoader: MusicArtworkLoader? = null
 ) {
     var expanded by remember(card.title) { mutableStateOf(false) }
+    val artwork = rememberMusicArtwork(card.tracks, artworkLoader)
+    val coverTint = artwork?.tint
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(palette.accentSoft)
-            .border(1.dp, palette.accentBorder, RoundedCornerShape(12.dp))
+            .background(palette.cardBg)
+            .background(coverTint?.copy(alpha = if (palette.isDark) 0.10f else 0.06f) ?: palette.subtleBg)
+            .border(1.dp, coverTint?.copy(alpha = 0.24f) ?: palette.borderSubtle, RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFF0A84FF), Color(0xFF6366F1), Color(0xFFA855F7))
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    WhiteMusicNoteGlyph(size = 20.dp)
-                }
+            MusicCover(artwork, palette, size = 64.dp, description = "《${card.title}》的专辑封面")
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        BasicText(
-                            text = card.title,
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(palette.cardBg)
-                                .border(1.dp, palette.accentBorder, RoundedCornerShape(5.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            BasicText(
-                                text = "${card.tracks.size} 首",
-                                style = TextStyle(
-                                    fontFamily = palette.fontFamily,
-                                    color = palette.accentText,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(3.dp))
-                    BasicText(
-                        text = card.description.ifBlank { "支持立即播放、追加队列、存为 SPW 歌单或展开微调曲目" },
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = palette.textSecondary,
-                            fontSize = 12.sp
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(12.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val toggleInteraction = remember { MutableInteractionSource() }
-                val toggleHovered by toggleInteraction.collectIsHoveredAsState()
+            Column(modifier = Modifier.weight(1f)) {
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (toggleHovered) palette.hoverBg else palette.cardBg)
-                        .border(1.dp, palette.border, RoundedCornerShape(8.dp))
-                        .hoverable(interactionSource = toggleInteraction)
-                        .clickable { expanded = !expanded }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     BasicText(
-                        text = if (expanded) "收起" else "曲目",
+                        text = card.title,
                         style = TextStyle(
                             fontFamily = palette.fontFamily,
                             color = palette.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    ChevronIcon(expanded = expanded, color = palette.textSecondary)
-                }
-
-                val playInteraction = remember { MutableInteractionSource() }
-                val playHovered by playInteraction.collectIsHoveredAsState()
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (playHovered) palette.accent.copy(alpha = 0.88f) else palette.accent)
-                        .hoverable(interactionSource = playInteraction)
-                        .clickable { onPlayAt(0) }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    PlayTriangleIcon(color = Color.White, size = 10.dp)
-                    BasicText(
-                        text = "立即播放",
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(palette.cardBg)
+                            .border(1.dp, palette.accentBorder, RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        BasicText(
+                            text = "${card.tracks.size} 首",
+                            style = TextStyle(
+                                fontFamily = palette.fontFamily,
+                                color = palette.accentText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         )
-                    )
+                    }
                 }
+                Spacer(Modifier.height(3.dp))
+                BasicText(
+                    text = card.description.ifBlank { "支持立即播放、追加队列、存为 SPW 歌单或展开微调曲目" },
+                    style = TextStyle(
+                        fontFamily = palette.fontFamily,
+                        color = palette.textSecondary,
+                        fontSize = 12.sp
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
-        // 次级快捷操作条：追加队列 / 存为 SPW 原生歌单
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 9.dp),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
+            val toggleInteraction = remember { MutableInteractionSource() }
+            val toggleHovered by toggleInteraction.collectIsHoveredAsState()
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (toggleHovered) palette.hoverBg else palette.cardBg)
+                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                    .hoverable(interactionSource = toggleInteraction)
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BasicText(
+                    text = if (expanded) "收起" else "曲目",
+                    style = TextStyle(
+                        fontFamily = palette.fontFamily,
+                        color = palette.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                )
+                ChevronIcon(expanded = expanded, color = palette.textSecondary)
+            }
+
+            val playInteraction = remember { MutableInteractionSource() }
+            val playHovered by playInteraction.collectIsHoveredAsState()
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (playHovered) palette.accent.copy(alpha = 0.88f) else palette.accent)
+                    .hoverable(interactionSource = playInteraction)
+                    .clickable { onPlayAt(0) }
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                PlayTriangleIcon(color = Color.White, size = 10.dp)
+                BasicText(
+                    text = "立即播放",
+                    style = TextStyle(
+                        fontFamily = palette.fontFamily,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                )
+            }
             PlaylistSubActionChip(
                 text = "+ 追加到队列",
                 palette = palette,
@@ -210,17 +189,19 @@ internal fun PlaylistActionBanner(
         }
 
         AnimatedVisibility(
-            visible = expanded && card.tracks.isNotEmpty(),
-            enter = fadeIn(tween(160)) + expandVertically(tween(180)),
-            exit = shrinkVertically(tween(150)) + fadeOut(tween(130))
+            visibleState = auraVisibilityState(expanded && card.tracks.isNotEmpty()),
+            enter = fadeIn(auraTween(160)) + expandVertically(auraTween(180)),
+            exit = shrinkVertically(auraTween(150)) + fadeOut(auraTween(130))
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 10.dp)
+                    .heightIn(max = ChatTrackListMaxHeight)
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.cardBg)
                     .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {

@@ -11,11 +11,14 @@ class EmbeddedUiControllerTest {
     private fun newController(dir: java.nio.file.Path): EmbeddedUiController {
         val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
         val auth = ChatGptAuthService(dir)
-        val client = OpenAiClient(library, auth::getValidAccessToken)
+        val tools = AuraToolRegistry(library)
+        val client = OpenAiClient(library, tools, auth::getValidAccessToken)
         val store = LocalDataStore(dir)
         return EmbeddedUiController(
             libraryService = library,
-            openAiClient = client,
+            modelCatalog = client,
+            conversationEngine = client,
+            tools = tools,
             dataStore = store,
             chatGptAuthService = auth,
             hostPrefsLoader = { HostPreferences(defaultPlaylistCount = 15, showSidebarEntry = true, autoSwitchToListLoop = true) },
@@ -36,7 +39,7 @@ class EmbeddedUiControllerTest {
 
     @Test
     fun `savePreset and deletePreset update state immediately and persist asynchronously in order`() {
-        val dir = Files.createTempDirectory("aura-ctrl-presets")
+        val dir = TestWorkspace.directory("aura-ctrl-presets")
         val controller = newController(dir)
         try {
             val gemini = ApiPreset(
@@ -66,32 +69,33 @@ class EmbeddedUiControllerTest {
             assertEquals(1, reloadedAfterDelete.presets.size)
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `hostPreferences update propagates to effective settings and sidebar visibility`() {
-        val dir = Files.createTempDirectory("aura-ctrl-prefs")
+        val dir = TestWorkspace.directory("aura-ctrl-prefs")
         val controller = newController(dir)
         try {
             controller.updateHostPreferences(
-                HostPreferences(defaultPlaylistCount = 25, showSidebarEntry = false, autoSwitchToListLoop = false)
+                HostPreferences(defaultPlaylistCount = 25, showSidebarEntry = false, autoSwitchToListLoop = false, reduceMotion = true)
             )
             assertFalse(controller.showSidebarEntry)
+            assertTrue(controller.hostPreferences.reduceMotion)
             val effective = controller.currentEffectiveSettings()
             assertEquals(25, effective.defaultPlaylistCount)
             assertFalse(effective.showSidebarEntry)
             assertFalse(effective.autoSwitchToListLoop)
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `sendMessage guards missing apiKey and clearConversation resets messages cleanly`() {
-        val dir = Files.createTempDirectory("aura-ctrl-chat")
+        val dir = TestWorkspace.directory("aura-ctrl-chat")
         val controller = newController(dir)
         try {
             controller.sendMessage("   ")
@@ -110,7 +114,7 @@ class EmbeddedUiControllerTest {
             assertEquals("Aura", controller.messages.first().sender)
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
@@ -125,7 +129,7 @@ class EmbeddedUiControllerTest {
 
     @Test
     fun `configuredPresets filters usable presets and selectPreset switches active preset`() {
-        val dir = Files.createTempDirectory("aura-ctrl-model-picker")
+        val dir = TestWorkspace.directory("aura-ctrl-model-picker")
         val controller = newController(dir)
         try {
             // 初始默认 DeepSeek 无 API Key，不应算作已配置模型
@@ -171,13 +175,13 @@ class EmbeddedUiControllerTest {
             assertEquals("ds-1", reloaded.activePresetId)
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `openWithSettings opens Aura with settings and close dismisses both`() {
-        val dir = Files.createTempDirectory("aura-ctrl-open-close")
+        val dir = TestWorkspace.directory("aura-ctrl-open-close")
         val controller = newController(dir)
         try {
             controller.openWithSettings()
@@ -189,7 +193,7 @@ class EmbeddedUiControllerTest {
             assertFalse(controller.showSettingsOverlay)
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
@@ -206,7 +210,7 @@ class EmbeddedUiControllerTest {
 
     @Test
     fun `removeTrackFromPlaylistCard updates tracks and persists asynchronously`() {
-        val dir = Files.createTempDirectory("aura-ctrl-card-edit")
+        val dir = TestWorkspace.directory("aura-ctrl-card-edit")
         val controller = newController(dir)
         try {
             val card = PersistedPlaylistCard(
@@ -233,13 +237,13 @@ class EmbeddedUiControllerTest {
             assertEquals(null, controller.messages[1].playlistCard)
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `multi-session startNewSession, switchSession, and deleteSession work cleanly`() {
-        val dir = Files.createTempDirectory("aura-ctrl-sessions")
+        val dir = TestWorkspace.directory("aura-ctrl-sessions")
         val store = LocalDataStore(dir)
         val s1 = ChatSession(
             id = "s1",
@@ -265,10 +269,13 @@ class EmbeddedUiControllerTest {
 
         val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
         val auth = ChatGptAuthService(dir)
-        val client = OpenAiClient(library, auth::getValidAccessToken)
+        val tools = AuraToolRegistry(library)
+        val client = OpenAiClient(library, tools, auth::getValidAccessToken)
         val controller = EmbeddedUiController(
             libraryService = library,
-            openAiClient = client,
+            modelCatalog = client,
+            conversationEngine = client,
+            tools = tools,
             dataStore = store,
             chatGptAuthService = auth,
             hostPrefsLoader = { HostPreferences() },
@@ -288,21 +295,9 @@ class EmbeddedUiControllerTest {
             assertEquals(1, controller.messages.size)
             assertEquals("Aura", controller.messages[0].sender)
 
-            // 验证 OpenAiClient.rollbackLastTurn
-            client.restoreHistory(
-                listOf(
-                    org.json.JSONObject().put("role", "user").put("content", "问题1"),
-                    org.json.JSONObject().put("role", "assistant").put("content", "回答1"),
-                    org.json.JSONObject().put("role", "user").put("content", "问题2"),
-                    org.json.JSONObject().put("role", "assistant").put("content", "回答2")
-                )
-            )
-            client.rollbackLastTurn("问题2")
-            assertEquals(2, client.exportHistory().size)
-            assertEquals("回答1", client.exportHistory().last().getString("content"))
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
@@ -321,7 +316,7 @@ class EmbeddedUiControllerTest {
 
     @Test
     fun `reasoning effort persists per preset and session search and rename work`() {
-        val dir = Files.createTempDirectory("aura-ctrl-effort-rename")
+        val dir = TestWorkspace.directory("aura-ctrl-effort-rename")
         val controller = newController(dir)
         try {
             assertEquals(ReasoningEffort.DEFAULT, controller.activeReasoningEffort())
@@ -354,13 +349,13 @@ class EmbeddedUiControllerTest {
             assertEquals(2, filterChatSessions(sessions, "  ").size)
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
     @Test
     fun `prompt queue enqueues, removes, clears, and resets on new session`() {
-        val dir = Files.createTempDirectory("aura-ctrl-queue")
+        val dir = TestWorkspace.directory("aura-ctrl-queue")
         val controller = newController(dir)
         try {
             controller.enqueuePrompt("第一条排队")
@@ -380,7 +375,7 @@ class EmbeddedUiControllerTest {
             assertTrue(controller.queuedPrompts.isEmpty())
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 
@@ -390,7 +385,7 @@ class EmbeddedUiControllerTest {
         assertEquals("15 秒", formatThinkingDuration(15_600L))
         assertEquals("1 分 5 秒", formatThinkingDuration(65_000L))
 
-        val dir = Files.createTempDirectory("aura-ctrl-del-msg")
+        val dir = TestWorkspace.directory("aura-ctrl-del-msg")
         val controller = newController(dir)
         try {
             controller.messages.add(UiChatMessage(201L, "你", "测试提问", "user"))
@@ -405,7 +400,7 @@ class EmbeddedUiControllerTest {
             assertEquals(1, reloaded?.displayMessages?.size)
         } finally {
             controller.dispose()
-            dir.toFile().deleteRecursively()
+            TestWorkspace.retain(dir)
         }
     }
 }

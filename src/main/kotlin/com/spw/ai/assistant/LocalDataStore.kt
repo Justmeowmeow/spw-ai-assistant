@@ -43,7 +43,9 @@ data class ChatDisplayMessage(
     val playlistCard: PersistedPlaylistCard? = null,
     val reasoning: String = "",
     val timestampMs: Long = 0L,
-    val reasoningDurationMs: Long = 0L
+    val reasoningDurationMs: Long = 0L,
+    val pendingActions: List<PendingHostAction> = emptyList(),
+    val activities: List<ConversationActivity> = emptyList()
 )
 
 data class PersistedChatState(
@@ -68,10 +70,32 @@ data class ChatSessionsState(
 }
 
 class LocalDataStore(
-    private val baseDir: Path = defaultDataDir()
+    private val baseDir: Path = defaultDataDir(),
+    fileAccess: JsonFileAccess = NioJsonFileAccess
 ) {
     private val presetsFile: Path get() = baseDir.resolve("presets.json")
     private val chatHistoryFile: Path get() = baseDir.resolve("chat_history.json")
+    private val presetsDocument = VersionedJsonDocument(presetsFile, SCHEMA_VERSION, fileAccess) {
+        val presets = it.optJSONArray("presets")
+        presets != null && presets.length() > 0 && isObjectArray(presets)
+    }
+    private val chatDocument = VersionedJsonDocument(chatHistoryFile, CHAT_SCHEMA_VERSION, fileAccess) {
+        val sessions = it.optJSONArray("sessions")
+        if (it.has("sessions")) sessions != null && isObjectArray(sessions) &&
+            (0 until sessions.length()).all { index -> isHistoryObject(sessions.getJSONObject(index)) }
+        else isHistoryObject(it)
+    }
+
+    private fun isObjectArray(array: JSONArray): Boolean = (0 until array.length()).all { array.optJSONObject(it) != null }
+
+    private fun isHistoryObject(value: JSONObject): Boolean {
+        val fields = listOf("llmHistory", "displayMessages")
+        return fields.any(value::has) && fields.all { name ->
+            !value.has(name) || value.optJSONArray(name)?.let(::isObjectArray) == true
+        }
+    }
+
+    fun storageWarnings(): List<String> = listOfNotNull(presetsDocument.warning(), chatDocument.warning())
 
     // -------------------- API Presets --------------------
 
@@ -79,34 +103,8 @@ class LocalDataStore(
         loadPresets { fallbackSettings }
 
     fun loadPresets(seedProvider: () -> AiSettings): PresetsState {
-        val obj = readJsonObject(presetsFile)
-        if (obj != null) {
-            val arr = obj.optJSONArray("presets")
-            val list = buildList {
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optJSONObject(i) ?: continue
-                        val id = item.optString("id", "").ifBlank { newId() }
-                        val name = item.optString("name", "").ifBlank { "未命名预设" }
-                        val baseUrl = item.optString("baseUrl", PluginConfig.DEFAULT_BASE_URL)
-                            .ifBlank { PluginConfig.DEFAULT_BASE_URL }
-                        val rawProvider = item.optString("providerId", "")
-                        val provider = ApiProvider.fromId(rawProvider) ?: ApiProvider.inferFromBaseUrl(baseUrl)
-                        val apiKey = item.optString("apiKey", "")
-                        val model = item.optString("model", provider.defaultModel)
-                            .ifBlank { provider.defaultModel }
-                        val systemPrompt = item.optString("systemPrompt", "")
-                        val reasoningEffort = ReasoningEffort.fromId(item.optString("reasoningEffort", "")).id
-                        add(ApiPreset(id, name, provider.id, baseUrl, apiKey, model, systemPrompt, reasoningEffort))
-                    }
-                }
-            }
-            if (list.isNotEmpty()) {
-                val activeId = obj.optString("activePresetId", list.first().id)
-                    .takeIf { id -> list.any { it.id == id } } ?: list.first().id
-                return PresetsState(activeId, list)
-            }
-        }
+        val loaded = presetsDocument.load()
+        if (loaded is JsonLoadResult.Loaded) return parsePresets(loaded.value)
 
         val fallbackSettings = seedProvider()
         val seeded = ApiPreset(
@@ -119,11 +117,39 @@ class LocalDataStore(
             systemPrompt = fallbackSettings.systemPrompt
         )
         val initial = PresetsState(seeded.id, listOf(seeded))
-        savePresets(initial)
+        if (loaded == JsonLoadResult.Missing) {
+            // 只有真正首次使用才初始化；损坏、权限错误和新版本均只做内存降级。
+            val initialized = presetsDocument.initializeIfMissing(presetsJson(initial))
+            if (initialized is JsonLoadResult.Loaded) return parsePresets(initialized.value)
+        }
         return initial
     }
 
+    private fun parsePresets(obj: JSONObject): PresetsState {
+        // 文档入口已验证非空对象数组，这里仅兼容旧字段默认值。
+        val arr = obj.getJSONArray("presets")
+        val list = (0 until arr.length()).map { index ->
+            val item = arr.getJSONObject(index)
+            val id = item.optString("id", "").ifBlank { newId() }
+            val name = item.optString("name", "").ifBlank { "未命名预设" }
+            val baseUrl = item.optString("baseUrl", PluginConfig.DEFAULT_BASE_URL).ifBlank { PluginConfig.DEFAULT_BASE_URL }
+            val provider = ApiProvider.fromId(item.optString("providerId", "")) ?: ApiProvider.inferFromBaseUrl(baseUrl)
+            val apiKey = item.optString("apiKey", "")
+            val model = item.optString("model", provider.defaultModel).ifBlank { provider.defaultModel }
+            val systemPrompt = item.optString("systemPrompt", "")
+            val reasoningEffort = ReasoningEffort.fromId(item.optString("reasoningEffort", "")).id
+            ApiPreset(id, name, provider.id, baseUrl, apiKey, model, systemPrompt, reasoningEffort)
+        }
+        val activeId = obj.optString("activePresetId", list.first().id)
+            .takeIf { id -> list.any { it.id == id } } ?: list.first().id
+        return PresetsState(activeId, list)
+    }
+
     fun savePresets(state: PresetsState) {
+        presetsDocument.write(presetsJson(state))
+    }
+
+    private fun presetsJson(state: PresetsState): JSONObject {
         val arr = JSONArray()
         for (p in state.presets) {
             arr.put(
@@ -142,7 +168,7 @@ class LocalDataStore(
             .put("schemaVersion", SCHEMA_VERSION)
             .put("activePresetId", state.activePresetId)
             .put("presets", arr)
-        writeJsonAtomic(presetsFile, root.toString(2))
+        return root
     }
 
     fun withUpsertedPreset(
@@ -203,7 +229,7 @@ class LocalDataStore(
     // -------------------- Chat History & Multi-Session --------------------
 
     fun loadChatSessions(): ChatSessionsState {
-        val obj = readJsonObject(chatHistoryFile)
+        val obj = (chatDocument.load() as? JsonLoadResult.Loaded)?.value
             ?: return ChatSessionsState(activeSessionId = "", sessions = emptyList())
 
         val sessionsArr = obj.optJSONArray("sessions")
@@ -280,7 +306,7 @@ class LocalDataStore(
             .put("schemaVersion", CHAT_SCHEMA_VERSION)
             .put("activeSessionId", activeId)
             .put("sessions", sessionsArr)
-        writeJsonAtomic(chatHistoryFile, root.toString(2))
+        chatDocument.write(root)
     }
 
     fun loadChatState(): PersistedChatState {
@@ -312,7 +338,10 @@ class LocalDataStore(
     }
 
     fun clearChatState() {
-        runCatching { Files.deleteIfExists(chatHistoryFile) }
+        chatDocument.write(JSONObject()
+            .put("schemaVersion", CHAT_SCHEMA_VERSION)
+            .put("activeSessionId", "")
+            .put("sessions", JSONArray()))
     }
 
     private fun parseLlmHistory(llmArr: JSONArray?): List<JSONObject> = buildList {
@@ -339,8 +368,20 @@ class LocalDataStore(
             val reasoningDurationMs = m.optLong("reasoningDurationMs", 0L)
             val cardObj = m.optJSONObject("playlistCard")
             val playlistCard = cardObj?.let { parsePlaylistCard(it) }
-            if (sender.isNotBlank() && (content.isNotBlank() || reasoning.isNotBlank())) {
-                add(ChatDisplayMessage(sender, content, role, playlistCard, reasoning, timestampMs, reasoningDurationMs))
+            val pending = parsePendingActions(m.optJSONArray("pendingActions"))
+            val activities = buildList {
+                val array = m.optJSONArray("activities") ?: return@buildList
+                for (j in 0 until array.length()) {
+                    val item = array.optJSONObject(j) ?: continue
+                    val text = item.optString("text")
+                    if (text.isBlank()) continue
+                    val status = ActivityStatus.entries.firstOrNull { it.name == item.optString("status") } ?: ActivityStatus.UNKNOWN
+                    add(ConversationActivity(text, item.optString("id"), item.optString("toolName"),
+                        if (status == ActivityStatus.RUNNING) ActivityStatus.UNKNOWN else status))
+                }
+            }
+            if (sender.isNotBlank() && (content.isNotBlank() || reasoning.isNotBlank() || playlistCard != null || pending.isNotEmpty() || activities.isNotEmpty())) {
+                add(ChatDisplayMessage(sender, content, role, playlistCard, reasoning, timestampMs, reasoningDurationMs, pending, activities))
             }
         }
     }
@@ -373,11 +414,51 @@ class LocalDataStore(
             m.playlistCard?.let { card ->
                 item.put("playlistCard", serializePlaylistCard(card))
             }
+            if (m.activities.isNotEmpty()) {
+                item.put("activities", JSONArray().apply {
+                    m.activities.forEach { activity -> put(JSONObject()
+                        .put("text", activity.text).put("id", activity.id)
+                        .put("toolName", activity.toolName).put("status", activity.status.name)) }
+                })
+            }
+            if (m.pendingActions.isNotEmpty()) {
+                item.put("pendingActions", JSONArray().apply {
+                    m.pendingActions.forEach { action -> put(JSONObject()
+                        .put("id", action.id).put("toolName", action.toolName).put("title", action.title)
+                        .put("summary", action.summary).put("status", action.status.name)
+                        .put("resultMessage", action.resultMessage)
+                        .put("reviewDetails", action.reviewDetails).put("coverPreview", action.coverPreview)
+                        .put("metadataPreview", metadataPreviewJson(action.metadataPreview))
+                        .put("metadataResult", action.metadataResult?.let(::metadataResultJson))) }
+                })
+            }
             put(item)
         }
     }
 
     // -------------------- IO Helpers --------------------
+
+    private fun parsePendingActions(array: JSONArray?): List<PendingHostAction> = buildList {
+        if (array == null) return@buildList
+        for (index in 0 until array.length()) {
+            val obj = array.optJSONObject(index) ?: continue
+            val stored = runCatching { PendingHostActionStatus.valueOf(obj.optString("status")) }.getOrNull()
+            val status = when (stored) {
+                PendingHostActionStatus.PENDING, null -> PendingHostActionStatus.EXPIRED
+                PendingHostActionStatus.EXECUTING -> PendingHostActionStatus.UNKNOWN
+                else -> stored
+            }
+            val message = when (stored) {
+                PendingHostActionStatus.PENDING, null -> "操作预览来自上次运行，请重新生成并确认。"
+                PendingHostActionStatus.EXECUTING -> "上次运行期间已开始执行，请先核实播放器状态，勿直接重试。"
+                else -> obj.optString("resultMessage", "")
+            }
+            add(PendingHostAction(obj.optString("id", newId()), obj.optString("toolName", ""),
+                obj.optString("title", "历史操作"), obj.optString("summary", ""), "", status, message,
+                parseMetadataPreview(obj.optJSONArray("metadataPreview")), parseMetadataResult(obj.optJSONObject("metadataResult")),
+                obj.optString("reviewDetails"), obj.optString("coverPreview")))
+        }
+    }
 
     private fun serializePlaylistCard(card: PersistedPlaylistCard): JSONObject {
         val tracksArr = JSONArray()
@@ -453,22 +534,11 @@ class LocalDataStore(
         }
 
         internal fun readJsonObject(path: Path): JSONObject? {
-            if (!Files.exists(path)) return null
-            return runCatching {
-                val content = Files.readString(path, StandardCharsets.UTF_8)
-                if (content.isBlank()) null else JSONObject(content)
-            }.getOrNull()
+            return VersionedJsonDocument.readObject(path)
         }
 
         internal fun writeJsonAtomic(target: Path, content: String) {
-            target.parent?.let { Files.createDirectories(it) }
-            val tmp = target.resolveSibling("${target.fileName}.tmp")
-            Files.writeString(tmp, content, StandardCharsets.UTF_8)
-            runCatching {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            }.onFailure {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
-            }
+            VersionedJsonDocument.writeAtomic(target, content)
         }
     }
 }

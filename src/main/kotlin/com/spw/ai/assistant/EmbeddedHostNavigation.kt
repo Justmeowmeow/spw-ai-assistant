@@ -2,7 +2,6 @@ package com.spw.ai.assistant
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -153,7 +152,7 @@ fun EmbeddedSidebarEntry(
         isHovered -> nativeHoverBg
         else -> Color.Transparent
     }
-    val bg by animateColorAsState(targetValue = targetBg, animationSpec = tween(140))
+    val bg by animateColorAsState(targetValue = targetBg, animationSpec = auraTween(140))
     val labelColor = if (selected) palette.textPrimary else palette.textPrimary.copy(alpha = 0.86f)
 
     Box(
@@ -167,9 +166,9 @@ fun EmbeddedSidebarEntry(
             .clickable(onClick = onClick)
     ) {
         AnimatedVisibility(
-            visible = selected,
-            enter = fadeIn(tween(150)) + expandVertically(tween(160), expandFrom = Alignment.CenterVertically),
-            exit = shrinkVertically(tween(130), shrinkTowards = Alignment.CenterVertically) + fadeOut(tween(130)),
+            visibleState = auraVisibilityState(selected),
+            enter = fadeIn(auraTween(150)) + expandVertically(auraTween(160), expandFrom = Alignment.CenterVertically),
+            exit = shrinkVertically(auraTween(130), shrinkTowards = Alignment.CenterVertically) + fadeOut(auraTween(130)),
             modifier = Modifier.align(Alignment.CenterStart)
         ) {
             Box(
@@ -217,11 +216,10 @@ fun EmbeddedTopBarEntry(
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val targetBg = when {
-        isHovered && palette.isDark -> Color(0x18FFFFFF)
-        isHovered -> Color(0x12000000)
+        isHovered -> palette.hoverBg
         else -> Color.Transparent
     }
-    val bg by animateColorAsState(targetValue = targetBg, animationSpec = tween(140))
+    val bg by animateColorAsState(targetValue = targetBg, animationSpec = auraTween(140))
 
     Box(
         modifier = modifier

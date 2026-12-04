@@ -56,9 +56,17 @@ data class ChatGptAuthState(
  * - 支持自动刷新单次轮换 `refresh_token`（`resource=https://api.openai.com/v1`，刷新时不携带 `scope`）
  */
 class ChatGptAuthService(
-    private val baseDir: Path = LocalDataStore.defaultDataDir()
+    private val baseDir: Path = LocalDataStore.defaultDataDir(),
+    fileAccess: JsonFileAccess = NioJsonFileAccess
 ) {
     private val authFile: Path = baseDir.resolve("chatgpt_auth.json")
+    private val authDocument = VersionedJsonDocument(authFile, SCHEMA_VERSION, fileAccess) { value ->
+        val fields = listOf("extAgentHostId", "clientId", "accessToken", "refreshToken", "idToken", "accountEmail", "accountName")
+        fields.any(value::has) && fields.all { !value.has(it) || value.opt(it) is String } &&
+            (!value.has("expiresAtEpochSec") || value.opt("expiresAtEpochSec") is Number)
+    }
+
+    fun storageWarning(): String? = authDocument.warning()
     private val activeServerSocket = AtomicReference<ServerSocket?>(null)
     private val cancelled = AtomicBoolean(false)
     private val secureRandom = SecureRandom()
@@ -76,6 +84,7 @@ class ChatGptAuthService(
 
     @Synchronized
     fun saveState(state: ChatGptAuthState): ChatGptAuthState {
+        // 轮换令牌可能只能签发一次；保留可用内存副本，同时将落盘失败交给调用方处理。
         cachedState = state
         writeToDisk(state)
         return state
@@ -467,7 +476,8 @@ class ChatGptAuthService(
     }
 
     private fun readFromDisk(): ChatGptAuthState {
-        val obj = LocalDataStore.readJsonObject(authFile)
+        val loaded = authDocument.load()
+        val obj = (loaded as? JsonLoadResult.Loaded)?.value
         if (obj != null) {
             val hostId = obj.optString("extAgentHostId", "").trim()
                 .ifBlank { generateHostId() }
@@ -487,12 +497,11 @@ class ChatGptAuthService(
             return state
         }
         val fresh = ChatGptAuthState(extAgentHostId = generateHostId())
-        writeToDisk(fresh)
+        if (loaded == JsonLoadResult.Missing) writeToDisk(fresh)
         return fresh
     }
 
     private fun writeToDisk(state: ChatGptAuthState) {
-        runCatching {
             val obj = JSONObject()
                 .put("schemaVersion", SCHEMA_VERSION)
                 .put("extAgentHostId", state.extAgentHostId)
@@ -503,10 +512,7 @@ class ChatGptAuthService(
                 .put("expiresAtEpochSec", state.expiresAtEpochSec)
                 .put("accountEmail", state.accountEmail)
                 .put("accountName", state.accountName)
-            LocalDataStore.writeJsonAtomic(authFile, obj.toString(2))
-        }.onFailure { err ->
-            AuraLog.warnOnce("chatgpt-auth-write", "保存 ChatGPT OAuth 状态失败", err)
-        }
+            authDocument.write(obj)
     }
 
     private fun generateRandomBase64Url(numBytes: Int): String {

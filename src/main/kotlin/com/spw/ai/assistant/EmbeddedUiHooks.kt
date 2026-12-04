@@ -3,23 +3,22 @@
 package com.spw.ai.assistant
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composer
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
@@ -30,11 +29,11 @@ import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.HookHandle
 
 /**
- * SPW 1.19.x 左侧栏与主内容区原生 Compose UI Hook 管理器（实验性）
+ * SPW 1.20 左侧栏与主内容区原生 Compose UI Hook 管理器（实验性）
  *
- * 目标 Hook 点（基于 Salt Player for Windows 1.19.3.0）：
+ * 目标 Hook 点（基于 Salt Player for Windows 1.20.0）：
  * 1. 主内容区：在 MainSurface 的 NavigationContent 之后叠加 AI 助手页面（位于所有内容页和其他插件之上，左侧栏与底部迷你播放器之下）
- * 2. 左侧边栏：优先向 Sidebar.kt 的 LazyColumn 追加入口；若参数名不可用则回退到 NavigationSidebarOverlay 的 Sidebar 之后
+ * 2. 左侧边栏：在设置路由项之前插入入口，原生路由项继续由宿主渲染
  * 3. 路由联动：Hook Navigator.navigate / replace，点击其他侧边栏菜单时自动关闭 AI 助手页面
  * 4. 侧边栏单选互斥：Hook SidebarItemLayout，当 AI 助手打开时取消原生侧边栏项的选中蓝条与高亮底
  */
@@ -44,9 +43,13 @@ class EmbeddedUiHooks(
     private val handles = mutableListOf<HookHandle>()
     private val hostContentHideHookAttempted = AtomicBoolean(false)
 
+    internal enum class InstallState { INACTIVE, PERMISSION_DENIED, HOOK_FAILED, ACTIVE }
+
     @Volatile
-    var isEmbeddedActive: Boolean = false
+    internal var installState: InstallState = InstallState.INACTIVE
         private set
+
+    val isEmbeddedActive: Boolean get() = installState == InstallState.ACTIVE
 
     @Volatile
     var sidebarHookInstalled: Boolean = false
@@ -58,10 +61,12 @@ class EmbeddedUiHooks(
 
     fun install() {
         if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) {
+            installState = InstallState.PERMISSION_DENIED
             AuraLog.warn("未授予 CLASS_TRANSFORM 权限，内嵌原生 UI 未启用。")
             return
         }
 
+        installState = InstallState.HOOK_FAILED
         val registrar = WorkshopApi.hookRegistrar
 
         // 1. 主内容区叠加层 Hook：
@@ -77,27 +82,50 @@ class EmbeddedUiHooks(
                 inClass = NAV_CONTENT_SINGLETON_CLASS,
                 priority = 100
             ) {
-                HostSidebarSelectionSync(
-                    isOpen = controller.isOpen,
-                    openTriggerSeq = controller.openTriggerSeq
-                )
-                AnimatedVisibility(
-                    visible = controller.isOpen,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(210)) { it / 28 },
-                    exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 40 }
-                ) {
-                    EmbeddedAiScreen(
-                        controller = controller,
-                        startInsetDp = 0f
+                CompositionLocalProvider(LocalAuraReducedMotion provides controller.hostPreferences.reduceMotion) {
+                    HostSidebarSelectionSync(
+                        isOpen = controller.isOpen,
+                        openTriggerSeq = controller.openTriggerSeq
                     )
+                    AnimatedVisibility(
+                        visibleState = auraVisibilityState(controller.isOpen),
+                        enter = fadeIn(auraTween(180)) + slideInVertically(auraTween(210)) { it / 28 },
+                        exit = fadeOut(auraTween(140)) + slideOutVertically(auraTween(160)) { it / 40 }
+                    ) {
+                        EmbeddedAiScreen(
+                            controller = controller,
+                            startInsetDp = 0f
+                        )
+                    }
+                    // 从 SPW 配置页直接打开「模型管理与 Agent 接入」时，不切入 Aura 对话页，
+                    // 直接在当前配置页上方铺满遮罩并居中浮现弹窗（导航离开时由 Navigator Hook 自动关闭）
+                    AnimatedVisibility(
+                        visibleState = auraVisibilityState(!controller.isOpen && controller.showSettingsOverlay),
+                        enter = fadeIn(auraTween(150)),
+                        exit = fadeOut(auraTween(120))
+                    ) {
+                        val palette = rememberSpwPalette()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                        ) {
+                            HostInputShield()
+                            EmbeddedSettingsModal(
+                                controller = controller,
+                                palette = palette,
+                                onDismiss = { controller.closeSettingsOverlay() }
+                            )
+                        }
+                    }
                 }
             }
         }
 
         if (appNavResult.isSuccess) {
             handles.add(appNavResult.getOrThrow())
-            isEmbeddedActive = true
+            installState = InstallState.ACTIVE
         } else {
+            AuraLog.warn("AppNavigation Hook 安装失败，尝试 NavigationContent", appNavResult.exceptionOrNull())
             val surfaceContentResult = runCatching {
                 registrar.afterComposable(
                     className = NAV_CONTENT_CLASS,
@@ -111,96 +139,99 @@ class EmbeddedUiHooks(
                     ),
                     priority = 50
                 ) { call ->
-                    HostSidebarSelectionSync(
-                        isOpen = controller.isOpen,
-                        openTriggerSeq = controller.openTriggerSeq
-                    )
-                    AnimatedVisibility(
-                        visible = controller.isOpen,
-                        enter = fadeIn(tween(180)) + slideInVertically(tween(210)) { it / 28 },
-                        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 40 }
-                    ) {
-                        val startInsetDp = (call.getArgument(2) as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
-                        EmbeddedAiScreen(
-                            controller = controller,
-                            startInsetDp = startInsetDp
+                    CompositionLocalProvider(LocalAuraReducedMotion provides controller.hostPreferences.reduceMotion) {
+                        HostSidebarSelectionSync(
+                            isOpen = controller.isOpen,
+                            openTriggerSeq = controller.openTriggerSeq
                         )
+                        AnimatedVisibility(
+                            visibleState = auraVisibilityState(controller.isOpen),
+                            enter = fadeIn(auraTween(180)) + slideInVertically(auraTween(210)) { it / 28 },
+                            exit = fadeOut(auraTween(140)) + slideOutVertically(auraTween(160)) { it / 40 }
+                        ) {
+                            val startInsetDp = (call.getArgument(2) as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
+                            EmbeddedAiScreen(
+                                controller = controller,
+                                startInsetDp = startInsetDp
+                            )
+                        }
+                        AnimatedVisibility(
+                            visibleState = auraVisibilityState(!controller.isOpen && controller.showSettingsOverlay),
+                            enter = fadeIn(auraTween(150)),
+                            exit = fadeOut(auraTween(120))
+                        ) {
+                            val startInsetDp = (call.getArgument(2) as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
+                            val palette = rememberSpwPalette()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = startInsetDp.dp)
+                            ) {
+                                HostInputShield()
+                                EmbeddedSettingsModal(
+                                    controller = controller,
+                                    palette = palette,
+                                    onDismiss = { controller.closeSettingsOverlay() }
+                                )
+                            }
+                        }
                     }
                 }
             }
             surfaceContentResult.onSuccess { handle ->
                 handles.add(handle)
-                isEmbeddedActive = true
+                installState = InstallState.ACTIVE
             }.onFailure { err ->
                 AuraLog.warn("主内容区 Hook 安装失败", err)
                 return
             }
         }
 
-        // 2. 左侧边栏入口 Hook（优先 appendContent 融入 LazyColumn，失败回退 afterComposable）
-        val sidebarLazyResult = runCatching {
-            registrar.appendContent<LazyListScope>(
-                className = LAZY_DSL_CLASS,
-                methodName = "LazyColumn",
-                inClass = SIDEBAR_CLASS,
-                parameter = "content"
-            ) { _ ->
-                item(key = "spw-ai-assistant-sidebar-entry") {
-                    if (controller.showSidebarEntry) {
-                        EmbeddedSidebarEntry(
-                            selected = controller.isOpen,
-                            onClick = {
-                                ensureHostContentHideHookInstalled()
-                                controller.open()
-                            },
-                            onHostRouteChanged = { controller.close() }
-                        )
-                    }
-                }
-            }
-        }
-
-        if (sidebarLazyResult.isSuccess) {
-            handles.add(sidebarLazyResult.getOrThrow())
-            sidebarHookInstalled = true
-            AuraLog.info("左侧边栏 LazyColumn 入口 Hook 安装成功。")
-        } else {
-            AuraLog.warn("侧边栏 LazyColumn appendContent 不可用，尝试回退到 Sidebar afterComposable", sidebarLazyResult.exceptionOrNull())
-            val sidebarFallbackResult = runCatching {
-                registrar.afterComposable(
-                    className = SIDEBAR_CLASS,
-                    methodName = SIDEBAR_METHOD,
-                    inClass = NAV_CONTENT_CLASS
-                ) {
-                    if (controller.showSidebarEntry) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = 86.dp),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
-                            EmbeddedSidebarEntry(
-                                selected = controller.isOpen,
-                                onClick = {
-                                    ensureHostContentHideHookInstalled()
-                                    controller.open()
-                                },
-                                onHostRouteChanged = { controller.close() }
-                            )
+        // 仅替换侧栏列表中的调用位置；反射调用宿主原方法不会再次进入此 Hook。
+        runCatching {
+            val routeItemClass = Class.forName(SpwHostSymbols.SIDEBAR_ROUTE_ITEM_CLASS)
+            val routeGetter = routeItemClass.getMethod(SpwHostSymbols.SIDEBAR_ROUTE_GETTER)
+            val settingsRouteClass = Class.forName(SpwHostSymbols.SETTINGS_ROUTE_CLASS)
+            val renderRouteItem = Class.forName(SIDEBAR_CLASS).getMethod(
+                SpwHostSymbols.SIDEBAR_ROUTE_ITEM_METHOD,
+                routeItemClass, Composer::class.java, Int::class.javaPrimitiveType
+            )
+            registrar.replaceComposable(
+                className = SIDEBAR_CLASS,
+                methodName = SpwHostSymbols.SIDEBAR_ROUTE_ITEM_METHOD,
+                inClass = SpwHostSymbols.SIDEBAR_ITEMS_CONTENT_CLASS,
+                parameterTypes = listOf(SpwHostSymbols.SIDEBAR_ROUTE_ITEM_CLASS)
+            ) { call ->
+                val routeItem = call.getArgument(0)
+                if (settingsRouteClass.isInstance(routeGetter.invoke(routeItem))) {
+                    Column {
+                        CompositionLocalProvider(LocalAuraReducedMotion provides controller.hostPreferences.reduceMotion) {
+                            if (controller.showSidebarEntry) {
+                                EmbeddedSidebarEntry(
+                                    selected = controller.isOpen,
+                                    onClick = {
+                                        ensureHostContentHideHookInstalled()
+                                        controller.open()
+                                    },
+                                    onHostRouteChanged = { controller.close() }
+                                )
+                            }
                         }
+                        renderRouteItem.invoke(null, routeItem, currentComposer, 0)
                     }
+                } else {
+                    renderRouteItem.invoke(null, routeItem, currentComposer, 0)
                 }
             }
-            sidebarFallbackResult.onSuccess { handle ->
-                handles.add(handle)
-                sidebarHookInstalled = true
-                AuraLog.info("左侧边栏回退入口 Hook 安装成功。")
-            }.onFailure { err ->
-                AuraLog.warn("左侧边栏入口 Hook 安装失败", err)
-            }
+        }.onSuccess { handle ->
+            handles.add(handle)
+            sidebarHookInstalled = true
+            AuraLog.info("左侧边栏入口 Hook 安装成功，位于设置上方。")
+        }.onFailure { err ->
+            AuraLog.warn("左侧边栏入口 Hook 安装失败，使用顶栏入口", err)
         }
 
-        // 2b. 顶部标题栏图标入口 Hook（当「在左侧栏显示 Aura 入口」关闭时显示）
+        // 2b. 关闭侧栏入口或侧栏 Hook 失败时提供顶栏入口。
         runCatching {
             registrar.afterComposable(
                 className = DEBUG_CAPTION_BUTTON_CLASS,
@@ -208,13 +239,15 @@ class EmbeddedUiHooks(
                 inClass = CAPTION_BUTTONS_CLASS,
                 parameterTypes = emptyList()
             ) {
-                if (!controller.showSidebarEntry) {
-                    EmbeddedTopBarEntry(
-                        onClick = {
-                            ensureHostContentHideHookInstalled()
-                            controller.open()
-                        }
-                    )
+                CompositionLocalProvider(LocalAuraReducedMotion provides controller.hostPreferences.reduceMotion) {
+                    if (!controller.showSidebarEntry || !sidebarHookInstalled) {
+                        EmbeddedTopBarEntry(
+                            onClick = {
+                                ensureHostContentHideHookInstalled()
+                                controller.open()
+                            }
+                        )
+                    }
                 }
             }
         }.onSuccess { handle ->
@@ -362,7 +395,7 @@ class EmbeddedUiHooks(
     }
 
     fun uninstall() {
-        isEmbeddedActive = false
+        installState = InstallState.INACTIVE
         sidebarHookInstalled = false
         topBarHookInstalled = false
         hostContentHideHookAttempted.set(false)
@@ -385,11 +418,9 @@ class EmbeddedUiHooks(
         private const val APP_NAVIGATION_CLASS = SpwHostSymbols.APP_NAVIGATION_CLASS
         private const val APP_NAVIGATION_METHOD = SpwHostSymbols.APP_NAVIGATION_METHOD
         private const val NAVIGATOR_CLASS = SpwHostSymbols.NAVIGATOR_CLASS
-        private const val LAZY_DSL_CLASS = SpwHostSymbols.LAZY_DSL_CLASS
         private const val MAIN_SURFACE_CLASS = SpwHostSymbols.MAIN_SURFACE_CLASS
         private const val NAV_CONTENT_SINGLETON_CLASS = SpwHostSymbols.NAV_CONTENT_SINGLETON_CLASS
         private const val SIDEBAR_CLASS = SpwHostSymbols.SIDEBAR_CLASS
-        private const val SIDEBAR_METHOD = SpwHostSymbols.SIDEBAR_METHOD
         private const val NAV_CONTENT_CLASS = SpwHostSymbols.NAV_CONTENT_CLASS
         private const val NAV_CONTENT_METHOD = SpwHostSymbols.NAV_CONTENT_METHOD
         private const val SIDEBAR_ITEM_STYLE_CLASS = SpwHostSymbols.SIDEBAR_ITEM_STYLE_CLASS

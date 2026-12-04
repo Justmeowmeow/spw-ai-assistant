@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -44,16 +46,18 @@ internal fun MarkdownContent(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.TextBlock -> {
-                    val rendered = remember(block.text, palette.isDark, palette.fontFamily) {
+                    val rendered = remember(block.text, palette) {
                         renderMarkdownAnnotated(block.text, palette)
                     }
                     BasicText(
                         text = rendered,
+                        modifier = Modifier.widthIn(max = ChatTextMaxWidth).fillMaxWidth(),
                         style = TextStyle(
                             fontFamily = palette.fontFamily,
                             color = palette.textPrimary,
@@ -166,7 +170,7 @@ private fun MarkdownTableView(
         ) {
             for (c in 0 until colCount) {
                 val cell = headers.getOrNull(c).orEmpty()
-                val styled = remember(cell, palette.isDark, palette.fontFamily) {
+                val styled = remember(cell, palette) {
                     buildAnnotatedString { appendInlineMarkdown(cell, palette) }
                 }
                 BasicText(
@@ -200,7 +204,7 @@ private fun MarkdownTableView(
             ) {
                 for (c in 0 until colCount) {
                     val cell = row.getOrNull(c).orEmpty()
-                    val styled = remember(cell, palette.isDark, palette.fontFamily) {
+                    val styled = remember(cell, palette) {
                         buildAnnotatedString { appendInlineMarkdown(cell, palette) }
                     }
                     BasicText(
@@ -299,30 +303,8 @@ private fun splitTableRow(trimmed: String): List<String> {
 internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): AnnotatedString =
     buildAnnotatedString {
         val lines = raw.replace("\r\n", "\n").split("\n")
-        var inCodeBlock = false
-
         lines.forEachIndexed { lineIdx, rawLine ->
             val trimmed = rawLine.trim()
-            if (trimmed.startsWith("```")) {
-                inCodeBlock = !inCodeBlock
-                if (lineIdx < lines.lastIndex) append("\n")
-                return@forEachIndexed
-            }
-
-            if (inCodeBlock) {
-                withStyle(
-                    SpanStyle(
-                        color = palette.accentText,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp
-                    )
-                ) {
-                    append("  $rawLine")
-                }
-                if (lineIdx < lines.lastIndex) append("\n")
-                return@forEachIndexed
-            }
-
             when {
                 trimmed == "---" || trimmed == "***" || trimmed == "___" -> {
                     withStyle(SpanStyle(color = palette.border)) {
@@ -382,31 +364,44 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     var i = 0
     val n = line.length
     while (i < n) {
+        if (line[i] == '\\' && i + 1 < n && line[i + 1] in "\\`*_{}[]()#+-.!|>") {
+            append(line[i + 1])
+            i += 2
+            continue
+        }
         if (line[i] == '`') {
-            val end = line.indexOf('`', i + 1)
-            if (end > i + 1) {
-                // 不使用 SpanStyle.background：Compose Desktop / Skia 会将背景按整行 lineHeight 向上撑开，
-                // 导致直角底块与上一行文字重叠错位；改为主题强调色 + 等宽字重，清晰且基线完全对齐
+            var count = 1
+            while (i + count < n && line[i + count] == '`') count++
+            val marker = "`".repeat(count)
+            var end = line.indexOf(marker, i + count)
+            while (end >= 0 && ((end > 0 && line[end - 1] == '`') || (end + count < n && line[end + count] == '`'))) {
+                end = line.indexOf(marker, end + count)
+            }
+            if (end > i + count) {
+                // 中文标签沿用宿主正文字体和字号，避免等宽字体触发 CJK 回退。
+                // 不添加行内背景，保留 Skia 多行基线不重叠的行为。
                 withStyle(
                     SpanStyle(
                         color = palette.accentText,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.5.sp,
+                        fontFamily = palette.fontFamily,
                         fontWeight = FontWeight.Medium
                     )
                 ) {
-                    append(line.substring(i + 1, end))
+                    append(line.substring(i + count, end))
                 }
-                i = end + 1
+                i = end + count
                 continue
             }
+            append(marker)
+            i += count
+            continue
         }
         if (i + 1 < n && ((line[i] == '*' && line[i + 1] == '*') || (line[i] == '_' && line[i + 1] == '_'))) {
             val marker = line.substring(i, i + 2)
             val end = line.indexOf(marker, i + 2)
             if (end > i + 2) {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.textPrimary)) {
-                    appendInlineMarkdown(line.substring(i + 2, end).trim(), palette)
+                    appendInlineMarkdown(line.substring(i + 2, end), palette)
                 }
                 i = end + 2
                 continue

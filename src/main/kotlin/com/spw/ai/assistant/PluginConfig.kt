@@ -66,7 +66,8 @@ enum class ReasoningEffort(
 data class HostPreferences(
     val defaultPlaylistCount: Int = PluginConfig.DEFAULT_COUNT,
     val showSidebarEntry: Boolean = true,
-    val autoSwitchToListLoop: Boolean = true
+    val autoSwitchToListLoop: Boolean = true,
+    val reduceMotion: Boolean = false
 )
 
 data class AiSettings(
@@ -113,10 +114,11 @@ object PluginConfig {
     private const val LEGACY_KEY_MODEL = "api.model"
     private const val LEGACY_KEY_SYSTEM_PROMPT = "api.system_prompt"
 
-    // 当前由 SPW 宿主偏好页（preference_config.json）管理的 3 个偏好键
+    // 宿主偏好只在此读取，由控制器投影给界面。
     const val KEY_DEFAULT_COUNT = "playlist.default_count"
     const val KEY_SHOW_SIDEBAR_ENTRY = "ui.show_sidebar_entry"
     const val KEY_AUTO_LIST_LOOP = "playback.auto_list_loop"
+    const val KEY_REDUCE_MOTION = "ui.reduce_motion"
 
     const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
     const val DEFAULT_MODEL = "deepseek-flash"
@@ -170,7 +172,8 @@ object PluginConfig {
         return HostPreferences(
             defaultPlaylistCount = count,
             showSidebarEntry = showSidebar,
-            autoSwitchToListLoop = autoListLoop
+            autoSwitchToListLoop = autoListLoop,
+            reduceMotion = h.get(KEY_REDUCE_MOTION, false)
         )
     }
 

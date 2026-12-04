@@ -38,6 +38,7 @@ internal class AnthropicSseAccumulator {
     private class ToolUseBuilder(
         var id: String = "",
         var name: String = "",
+        var initialInput: String = "",
         val input: StringBuilder = StringBuilder()
     )
 
@@ -63,10 +64,7 @@ internal class AnthropicSseAccumulator {
                         if (id.isNotBlank()) b.id = id
                         val name = block.optString("name", "")
                         if (name.isNotBlank()) b.name = name
-                        val initialInput = block.optJSONObject("input")
-                        if (initialInput != null && initialInput.length() > 0 && b.input.isEmpty()) {
-                            b.input.append(initialInput.toString())
-                        }
+                        b.initialInput = block.optJSONObject("input")?.toString().orEmpty()
                     }
 
                     "thinking" -> {
@@ -145,7 +143,7 @@ internal class AnthropicSseAccumulator {
             AnthropicToolUse(
                 id = b.id.ifBlank { "toolu_$idx" },
                 name = b.name,
-                inputJson = b.input.toString().ifBlank { "{}" }
+                inputJson = b.input.toString().ifEmpty { b.initialInput }
             )
         }
         return AnthropicStreamResult(
@@ -246,7 +244,9 @@ internal class AnthropicRunner(
         onDelta: (String) -> Unit,
         onReasoningDelta: (String) -> Unit = {},
         isCancelled: () -> Boolean,
-        onProposal: (PlaylistProposal) -> Unit
+        onProposal: (PlaylistProposal) -> Unit,
+        onPendingAction: (PendingHostAction) -> Unit = {},
+        onActivity: (ConversationActivity) -> Unit = {}
     ): LoopReply {
         val workingMessages = buildAnthropicInitialMessages(historyMessages, userMessage)
         val tools = convertToolsToAnthropicFormat(toolRegistry.buildChatCompletionToolsSchema())
@@ -270,7 +270,8 @@ internal class AnthropicRunner(
             val result = postMessagesStream(
                 settings = settings,
                 body = body,
-                onDelta = onDelta,
+                // text 块之后仍可跟随 tool_use；完成本轮后再决定文字归属。
+                onDelta = {},
                 onReasoning = { onStatus("正在深度思考...") },
                 onReasoningDelta = { piece ->
                     if (!roundReasoningStarted && allReasoning.isNotEmpty()) {
@@ -286,6 +287,7 @@ internal class AnthropicRunner(
             if (result.streamedText) anyStreamed = true
 
             if (result.toolUses.isEmpty()) {
+                if (result.content.isNotEmpty()) onDelta(result.content)
                 return LoopReply(
                     text = result.content.ifEmpty { "已完成处理。" },
                     streamed = anyStreamed,
@@ -295,30 +297,39 @@ internal class AnthropicRunner(
 
             val assistantBlocks = JSONArray()
             if (result.content.isNotEmpty()) {
+                onActivity(ConversationActivity(result.content))
                 assistantBlocks.put(JSONObject().put("type", "text").put("text", result.content))
             }
-            for (use in result.toolUses) {
-                val inputObj = runCatching { JSONObject(use.inputJson) }.getOrDefault(JSONObject())
+            val parsedUses = result.toolUses.map { it to parseToolArguments(it.inputJson) }
+            for ((use, args) in parsedUses) {
                 assistantBlocks.put(
                     JSONObject()
                         .put("type", "tool_use")
                         .put("id", use.id)
                         .put("name", use.name)
-                        .put("input", inputObj)
+                        // 无法回传损坏的 JSON；空对象仅维持协议结构，不会据此执行。
+                        .put("input", args ?: JSONObject())
                 )
             }
             workingMessages.add(JSONObject().put("role", "assistant").put("content", assistantBlocks))
 
             val toolResultBlocks = JSONArray()
-            for (use in result.toolUses) {
+            for ((use, args) in parsedUses) {
                 transport.checkCancelled(isCancelled)
-                val args = runCatching { JSONObject(use.inputJson) }.getOrDefault(JSONObject())
-                val toolOutput = toolRegistry.executeTool(use.name, args, onStatus, onProposal)
+                val toolOutput = if (args == null) INVALID_TOOL_ARGUMENTS else toolRegistry.executeTool(
+                    name = use.name,
+                    args = args,
+                    onStatus = onStatus,
+                    onProposal = onProposal,
+                    onPendingAction = onPendingAction,
+                    onActivity = onActivity
+                )
                 toolResultBlocks.put(
                     JSONObject()
                         .put("type", "tool_result")
                         .put("tool_use_id", use.id)
                         .put("content", toolOutput)
+                        .put("is_error", args == null)
                 )
             }
             workingMessages.add(JSONObject().put("role", "user").put("content", toolResultBlocks))
@@ -460,7 +471,7 @@ internal class AnthropicRunner(
                             AnthropicToolUse(
                                 id = block.optString("id", "toolu_$i"),
                                 name = name,
-                                inputJson = block.optJSONObject("input")?.toString() ?: "{}"
+                                inputJson = block.optJSONObject("input")?.toString().orEmpty()
                             )
                         )
                     }
