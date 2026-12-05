@@ -276,6 +276,7 @@ class OpenAiClient private constructor(
                 pendingActions = pendingActions.toList()
             )
         } catch (_: ToolUnsupportedException) {
+            transport.diagnostics?.compatibilityRetry()
             onStatus("当前模型不支持 Tool Calling，自动切换为兼容模式...")
             val loopReply = runFallbackMode(
                 userMessage = userMessage,
@@ -310,32 +311,30 @@ class OpenAiClient private constructor(
     ): LoopReply {
         val tools = toolRegistry.buildChatCompletionToolsSchema()
         val phase = ToolPhase(transport.diagnostics)
-        var anyStreamed = false
         val allReasoning = StringBuilder()
-        var formatCorrectionUsed = false
 
         fun toolPhaseMessages() = JSONArray(workingMessages).put(
-            JSONObject().put("role", "system").put("content", phase.instruction))
+            JSONObject().put("role", "system").put("content", TOOL_LOOP_INSTRUCTION))
 
-        for (round in 1..(ToolPhase.MAX_ROUNDS + 1)) {
+        for (round in 1..ToolPhase.MAX_ROUNDS) {
             transport.checkCancelled(isCancelled)
-            onStatus(if (phase.completingPlaylist) "正在核对工具处理结果..." else if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
+            onStatus(if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
             val body = JSONObject()
                 .put("model", settings.model)
                 .put("messages", toolPhaseMessages())
-                .put("tools", if (phase.completingPlaylist) AuraToolSchemas.playlistCompletionSchema() else tools)
+                .put("tools", tools)
                 .put("tool_choice", "auto")
                 .put("stream", true)
+            if (settings.providerId in setOf(ApiProvider.OPENAI.id, ApiProvider.DEEPSEEK.id))
+                body.put("stream_options", JSONObject().put("include_usage", true))
             applyChatCompletionReasoningEffort(body, settings.effectiveReasoningEffort)
 
             var roundReasoningStarted = false
-            var result: StreamCompletionResult
-            while (true) {
-                result = postChatCompletionStream(
+            val result = postChatCompletionStream(
                     settings = settings,
                     body = body,
-                    allowToolFallback = !phase.completingPlaylist,
-                    // 工具阶段与最终回答分开请求，过程文字不会先进入正文再撤回。
+                    allowToolFallback = round == 1,
+                    // 本轮普通文字先缓冲，轮末有无工具决定其归属。
                     onDelta = onDraft,
                     onReasoning = { onStatus("正在深度思考...") },
                     onReasoningDelta = { piece ->
@@ -349,32 +348,16 @@ class OpenAiClient private constructor(
                     },
                     isCancelled = isCancelled
                 )
-                if (!result.hasUnparsedToolMarkup || (result.toolCalls?.length() ?: 0) > 0) break
-                if (result.content.isNotBlank()) onActivity(ConversationActivity(result.content, isRoundText = true))
-                if (formatCorrectionUsed || phase.completingPlaylist) {
-                    onDelta(UNPARSED_TOOL_NOTICE)
-                    return LoopReply(UNPARSED_TOOL_NOTICE, true, allReasoning.toString().trim())
-                }
-                // 原始正文没有进入执行器；只允许模型改用正式工具字段，不重放已执行调用。
-                formatCorrectionUsed = true
-                workingMessages.add(JSONObject().put("role", "system").put("content",
-                    "上一次响应将工具调用写成了正文标记，未执行这些调用。请只通过 API 的 tool_calls 字段调用已提供工具；不要在正文输出 DSML、XML 或工具参数。已返回结果的工具不要重复调用；需要确认的操作只提交预览。"))
-                body.put("messages", toolPhaseMessages())
-                onStatus("正在纠正模型的工具调用格式…")
-            }
-            if (result.streamedText) anyStreamed = true
-
+            transport.checkCancelled(isCancelled)
             val toolCalls = result.toolCalls
-            if (result.content.isNotBlank()) onActivity(ConversationActivity(result.content, isRoundText = true))
-            if (toolCalls == null || toolCalls.length() == 0) {
-                if (phase.continueAfter(round, hasToolCalls = false)) {
-                    if (result.content.isNotBlank()) workingMessages.add(JSONObject().put("role", "assistant").put("content", result.content)
-                        .apply { if (result.reasoning.isNotEmpty()) put("reasoning_content", result.reasoning) })
-                    workingMessages.add(JSONObject().put("role", "user").put("content", PLAYLIST_COMPLETION_CONTINUE))
-                    continue
-                }
-                break
+            val hasTools = toolCalls != null && toolCalls.length() > 0
+            val canContinue = phase.continueAfter(round, hasTools)
+            if (result.incomplete || !hasTools) {
+                val text = if (result.incomplete) listOf(result.content, INCOMPLETE_REPLY_NOTICE).filter { it.isNotBlank() }.joinToString("\n\n")
+                    else finishChatText(result) {}
+                return transport.commitReply(text, allReasoning.toString(), onDelta, isCancelled)
             }
+            if (result.content.isNotBlank()) onActivity(ConversationActivity(result.content, isRoundText = true))
 
             workingMessages.add(
                 JSONObject()
@@ -409,45 +392,10 @@ class OpenAiClient private constructor(
                         .put("content", toolResult)
                 )
             }
-            if (!phase.continueAfter(round, hasToolCalls = true)) break
+            if (!canContinue) break
         }
 
-        transport.checkCancelled(isCancelled)
-        onStatus("正在生成最终回复...")
-        val finalMessages = JSONArray(workingMessages).put(
-            JSONObject().put("role", "system").put("content", finalReplyInstruction(phase.limitReached, phase.playlistCreated)))
-        val summaryBody = JSONObject()
-            .put("model", settings.model)
-            .put("messages", finalMessages)
-            .put("tools", tools)
-            .put("tool_choice", "none")
-            .put("stream", true)
-        applyChatCompletionReasoningEffort(summaryBody, settings.effectiveReasoningEffort)
-        var finalReasoningStarted = false
-        val summaryResult = postChatCompletionStream(
-            settings = settings,
-            body = summaryBody,
-            allowToolFallback = false,
-            onDelta = onDelta,
-            onReasoning = { onStatus("正在深度思考...") },
-            onReasoningDelta = { piece ->
-                if (!finalReasoningStarted && allReasoning.isNotEmpty()) {
-                    allReasoning.append("\n\n")
-                    onReasoningDelta("\n\n")
-                }
-                finalReasoningStarted = true
-                allReasoning.append(piece)
-                onReasoningDelta(piece)
-            },
-            isCancelled = isCancelled
-        )
-        if (summaryResult.streamedText) anyStreamed = true
-        val summaryText = finishChatText(summaryResult, onDelta)
-        return LoopReply(
-            text = summaryText.ifEmpty { if (phase.limitReached) "本次对话已达到插件的工具处理轮次上限，请查看已有操作结果和卡片。" else "模型未返回回答，请重试。" },
-            streamed = anyStreamed,
-            reasoning = allReasoning.toString().trim()
-        )
+        return transport.commitReply(phase.limitReply(), allReasoning.toString(), onDelta, isCancelled)
     }
 
     private fun runFallbackMode(
@@ -491,16 +439,14 @@ class OpenAiClient private constructor(
             settings = settings,
             body = body,
             allowToolFallback = false,
-            onDelta = onDelta,
+            onDelta = {},
             onReasoning = { onStatus("正在深度思考...") },
             onReasoningDelta = onReasoningDelta,
             isCancelled = isCancelled
         )
-        return LoopReply(
-            text = finishChatText(result, onDelta).ifEmpty { "已完成回复。" },
-            streamed = result.streamedText,
-            reasoning = result.reasoning
-        )
+        val text = if (result.incomplete) listOf(result.content, INCOMPLETE_REPLY_NOTICE).filter { it.isNotBlank() }.joinToString("\n\n")
+            else finishChatText(result) {}
+        return transport.commitReply(text, result.reasoning, onDelta, isCancelled)
     }
 
     private fun postChatCompletionNonStream(
@@ -538,7 +484,7 @@ class OpenAiClient private constructor(
         onReasoningDelta: (String) -> Unit = {},
         isCancelled: () -> Boolean
     ): StreamCompletionResult {
-        val text = ChatCompletionText(onDelta)
+        val text = ChatCompletionText { piece -> onDelta(piece) }
         val endpoint = resolveEndpoint(settings.effectiveBaseUrl())
         val conn = transport.openConnection(
             url = endpoint,
@@ -558,12 +504,11 @@ class OpenAiClient private constructor(
                 // 若当前厂商或模型不接受 reasoning_effort 参数，自动去掉该字段重试一次，避免中断对话
                 if (status in 400..422 && body.has("reasoning_effort")) {
                     val lowerErr = errBody.lowercase()
-                    if (lowerErr.contains("reasoning") || lowerErr.contains("unknown") ||
-                        lowerErr.contains("unrecognized") || lowerErr.contains("unsupported") ||
-                        lowerErr.contains("extra") || lowerErr.contains("invalid")
-                    ) {
+                    if (lowerErr.contains("reasoning") && (lowerErr.contains("unsupported") || lowerErr.contains("not support") ||
+                        lowerErr.contains("unknown") || lowerErr.contains("unrecognized") || lowerErr.contains("extra"))) {
                         val stripped = JSONObject(body.toString()).apply { remove("reasoning_effort") }
                         // 失败响应已读完，重试的耗时不能再次计入这次尝试。
+                        transport.diagnostics?.compatibilityRetry()
                         transport.finishRequest(conn)
                         return postChatCompletionStream(
                             settings = settings,
@@ -583,7 +528,8 @@ class OpenAiClient private constructor(
                 // 兼容部分忽略 stream=true 直接返回完整 JSON 的代理服务
                 if (contentType.contains("application/json")) {
                     val raw = inputStream.readBytes().toString(StandardCharsets.UTF_8)
-                    return text.finish(parseNonStreamResponse(raw, text::append, onReasoningDelta))
+                    transport.recordUsage(conn, JSONObject(raw).optJSONObject("usage") ?: JSONObject(), "chat_completions")
+                    return text.finish(parseNonStreamResponse(raw, { piece -> transport.receivedText(conn, piece); text.append(piece) }, onReasoningDelta))
                 }
 
                 val accumulator = SseAccumulator()
@@ -603,13 +549,17 @@ class OpenAiClient private constructor(
                     }
                     if (line.startsWith("data:")) {
                         val data = line.removePrefix("data:")
-                        val done = accumulator.acceptDataLine(data, text::append, onReasoning, onReasoningDelta)
+                        val done = accumulator.acceptDataLine(data, { piece ->
+                            transport.receivedText(conn, piece)
+                            text.append(piece)
+                        }, onReasoning, onReasoningDelta, { usage -> transport.recordUsage(conn, usage, "chat_completions") })
                         if (done) break
                     }
                 }
 
                 if (rawFallback.isNotEmpty()) {
-                    return text.finish(parseNonStreamResponse(rawFallback.toString(), text::append, onReasoningDelta))
+                    transport.recordUsage(conn, JSONObject(rawFallback.toString()).optJSONObject("usage") ?: JSONObject(), "chat_completions")
+                    return text.finish(parseNonStreamResponse(rawFallback.toString(), { piece -> transport.receivedText(conn, piece); text.append(piece) }, onReasoningDelta))
                 }
                 return text.finish(accumulator.build())
             }
@@ -650,7 +600,8 @@ class OpenAiClient private constructor(
             content = content,
             toolCalls = toolCalls,
             streamedText = streamed,
-            reasoning = reasoning
+            reasoning = reasoning,
+            incomplete = choice.optString("finish_reason", "stop") !in listOf("stop", "tool_calls", "function_call")
         )
     }
 

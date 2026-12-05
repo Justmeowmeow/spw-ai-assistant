@@ -45,27 +45,14 @@ class OpenAiClientTest {
     }
 
     @Test
-    fun `malformed tool text gets one correction and only formal calls execute in JSON and SSE`() {
+    fun `malformed tool text stops without buying a format correction in JSON and SSE`() {
         for (contentType in listOf("application/json", "text/event-stream")) {
-            val bodies = listOf(
-                JSONObject().put("content", "准备执行。<｜DSML｜calls><｜DSML｜invoke name=\"control_playback\">pause"),
-                JSONObject().put("content", "先查曲库。<｜DSML｜calls>ignored")
-                    .put("reasoning_content", "先核实真实歌曲。")
-                    .put("tool_calls", org.json.JSONArray().put(JSONObject().put("id", "c1").put("type", "function")
-                        .put("function", JSONObject().put("name", "search_tracks").put("arguments", "{}")))),
-                JSONObject().put("content", "就绪。"),
-                JSONObject().put("content", ""),
-                JSONObject().put("content", "查完了。")
-            )
-            val replies = bodies.map { message -> if (contentType == "application/json")
+            val message = JSONObject().put("content", "准备执行。<｜DSML｜calls><｜DSML｜invoke name=\"control_playback\">pause")
+            val reply = if (contentType == "application/json")
                 JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("message", message))).toString()
-            else {
-                // 含标记的文本刻意逐字符分帧，正式工具字段随后到达。
-                message.optString("content").map { piece ->
-                    "data: " + JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("delta", JSONObject().put("content", piece.toString())))) + "\n\n"
-                }.joinToString("") + "data: " + JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("delta",
-                    JSONObject(message.toString()).apply { remove("content") }))) + "\n\ndata: [DONE]\n\n"
-            } }
+            else message.getString("content").map { piece ->
+                "data: " + JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("delta", JSONObject().put("content", piece.toString())))) + "\n\n"
+            }.joinToString("") + "data: [DONE]\n\n"
             var writes = 0
             val host = object : AuraHostActions by SpwAuraHostActions {
                 override fun controlPlayback(action: String, seekMs: Long?, volume: Float?, speed: Float?, mode: String?): Result<String> {
@@ -75,24 +62,16 @@ class OpenAiClientTest {
             }
             val client = OpenAiClient(testLibrary({ true }, { emptyList() }), hostActions = host)
             val deltas = mutableListOf<String>()
-            val activities = mutableListOf<ConversationActivity>()
             try {
-                val requests = serveReplies(contentType, replies) { port ->
+                val requests = serveReplies(contentType, listOf(reply)) { port ->
                     val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture", "fixture", "", 10)
-                    val result = client.complete(ConversationRequest(1, "test", "查询", settings, emptyList()),
-                        ConversationEvents(onDelta = deltas::add, onActivity = activities::add))
-                    assertEquals("查完了。", result.reply.text)
+                    val result = client.complete(ConversationRequest(1, "test", "查询", settings, emptyList()), ConversationEvents(onDelta = deltas::add))
+                    assertEquals("准备执行。\n\n$UNPARSED_TOOL_NOTICE", result.reply.text)
                     assertFalse(result.history.toString().contains("DSML"))
+                    assertEquals(result.reply.text, deltas.single())
                 }
-                assertEquals("查完了。", deltas.joinToString(""))
-                assertFalse(activities.any { it.text.contains("DSML") })
-                assertEquals(listOf("search_tracks", "search_tracks"), activities.filter { it.toolName.isNotEmpty() }.map { it.toolName })
+                assertEquals(1, requests.size)
                 assertEquals(0, writes)
-                val messages = requests.last().getJSONArray("messages")
-                val assistant = (0 until messages.length()).map { messages.getJSONObject(it) }
-                    .single { it.optString("role") == "assistant" && it.has("tool_calls") }
-                assertEquals("先核实真实歌曲。", assistant.getString("reasoning_content"))
-                assertEquals("先查曲库。", assistant.getString("content"))
             } finally { client.toolRegistry().close() }
         }
     }
@@ -111,7 +90,7 @@ class OpenAiClientTest {
         val client = OpenAiClient(testLibrary({ true }, { emptyList() }), hostActions = host)
         val deltas = mutableListOf<String>()
         try {
-            serveReplies("application/json", listOf(call, malformed, malformed)) { port ->
+            serveReplies("application/json", listOf(call, malformed)) { port ->
                 val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture", "fixture", "", 10)
                 val reply = client.complete(ConversationRequest(1, "test", "暂停", settings, emptyList()), ConversationEvents(onDelta = deltas::add)).reply
                 assertEquals(UNPARSED_TOOL_NOTICE, reply.text)
@@ -122,7 +101,7 @@ class OpenAiClientTest {
     }
 
     @Test
-    fun `round limit explicitly disables tools and suppresses raw summary markers without losing cards`() {
+    fun `round limit uses local status without an extra summary and preserves cards`() {
         for (contentType in listOf("application/json", "text/event-stream")) {
             val media = MediaItem("Song", "Artist", "Album", "Artist", "C:/fixture/track.flac", "track", 2020, "Pop", 1, 1000L, false, true)
             val client = OpenAiClient(testLibrary({ true }, { listOf(media) }))
@@ -131,21 +110,20 @@ class OpenAiClientTest {
             fun encode(message: JSONObject) = if (contentType == "application/json")
                 JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("message", message))).toString()
             else "data: " + JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("delta", message))) + "\n\ndata: [DONE]\n\n"
-            val summary = JSONObject().put("content", "已生成卡片。<｜DSML｜calls>must not render")
             val deltas = mutableListOf<String>()
             try {
-                val requests = serveReplies(contentType, List(ToolPhase.MAX_ROUNDS) { encode(call) } + encode(summary)) { port ->
+                val requests = serveReplies(contentType, List(ToolPhase.MAX_ROUNDS) { encode(call) }) { port ->
                     val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture", "fixture", "", 10)
                     val reply = client.complete(ConversationRequest(1, "test", "选歌", settings, emptyList()), ConversationEvents(onDelta = deltas::add)).reply
-                    assertEquals("已生成卡片。\n\n$UNPARSED_TOOL_NOTICE", reply.text)
+                    assertTrue(reply.text.contains("18 轮"))
+                    assertTrue(reply.text.contains("歌单卡片已生成"))
                     assertEquals(reply.text, deltas.joinToString(""))
                     assertEquals("待试听", reply.proposal!!.title)
                     assertTrue(reply.pendingActions.isEmpty())
                 }
-                assertEquals("none", requests.last().getString("tool_choice"))
+                assertEquals(18, requests.size)
+                assertEquals("auto", requests.last().getString("tool_choice"))
                 assertTrue(requests.last().getJSONArray("tools").length() > 0)
-                val messages = requests.last().getJSONArray("messages")
-                assertTrue(messages.getJSONObject(messages.length() - 1).getString("content").contains("尚未处理"))
             } finally { client.toolRegistry().close() }
         }
     }
@@ -166,7 +144,7 @@ class OpenAiClientTest {
             """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"曲库。"}}""",
             """{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call1","name":"search_tracks","input":{}}}""",
             """{"type":"message_stop"}""")
-        for (rounds in listOf(1, 6, ToolPhase.MAX_ROUNDS)) {
+        for (rounds in listOf(1, 6, 17)) {
         for ((provider, type, first) in listOf(
             Triple(ApiProvider.CUSTOM, "application/json", chatCall),
             Triple(ApiProvider.CHATGPT_SUBSCRIPTION, "text/event-stream", responseCall),
@@ -193,12 +171,7 @@ class OpenAiClientTest {
                     """{"choices":[{"delta":{"content":"do"}}]}""", """{"choices":[{"delta":{"content":"ne"}}]}""", "[DONE]")
             }
             try {
-                val ready = when (provider) {
-                    ApiProvider.CHATGPT_SUBSCRIPTION -> sse("""{"type":"response.completed"}""")
-                    ApiProvider.ANTHROPIC -> if (type == "application/json") """{"content":[]}""" else sse("""{"type":"message_stop"}""")
-                    else -> if (type == "application/json") """{"choices":[{"message":{"content":""}}]}""" else sse("[DONE]")
-                }
-                serveReplies(type, List(rounds) { first } + List(if (rounds < ToolPhase.MAX_ROUNDS) 2 else 1) { ready } + last) { port ->
+                serveReplies(type, List(rounds) { first } + last) { port ->
                     val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture", "fixture", "fixture", 10)
                     val text = when (provider) {
                         ApiProvider.CHATGPT_SUBSCRIPTION -> OpenAiResponsesRunner(LlmHttpTransport(), registry) { "fixture" }
@@ -213,7 +186,7 @@ class OpenAiClientTest {
                     assertEquals("done", text)
                 }
                 assertEquals("done", deltas.joinToString(""), "工具前说明不能先进入正文再撤回：${provider.name}")
-                assertEquals(if (type == "text/event-stream") listOf("do", "ne") else listOf("done"), deltas)
+                assertEquals(listOf("done"), deltas)
                 assertEquals("activity:先查曲库。", timeline.first())
                 assertEquals("body:${deltas.last()}", timeline.last())
                 val tools = activities.filter { it.toolName.isNotEmpty() }
@@ -243,7 +216,7 @@ class OpenAiClientTest {
         val last = """{"choices":[{"message":{"content":"已生成歌单，请点击立即播放。"}}]}"""
         try {
             for (autoLoop in listOf(false, true)) {
-            serveReplies("application/json", listOf(first, """{"choices":[{"message":{"content":"ready"}}]}""", last)) { port ->
+            serveReplies("application/json", listOf(first, last)) { port ->
                 val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture", "fixture", "fixture", 10,
                     autoSwitchToListLoop = autoLoop)
                 val reply = client.complete(ConversationRequest(1, "fixture", "播放天使心所在专辑", settings, emptyList()), ConversationEvents()).reply
@@ -304,7 +277,7 @@ class OpenAiClientTest {
                         .put("content_block", JSONObject().put("type", "text").put("text", "done"))) + event(JSONObject().put("type", "message_stop"))
                 else -> """{"choices":[{"message":{"content":"done"}}]}"""
             }
-            val bodies = serveReplies(contentType, listOf(firstReply, finalReply, finalReply)) { port ->
+            val bodies = serveReplies(contentType, listOf(firstReply, finalReply)) { port ->
                 // 固定厂商预设会选官方地址；直接测试既有 Runner，并显式传入本地自定义设置。
                 val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture-key", "fixture", "fixture", 10)
                 val text = when (provider) {
@@ -385,7 +358,7 @@ class OpenAiClientTest {
         ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 5000
             val received = CompletableFuture.supplyAsync {
-                (0 until 6).map { index ->
+                (0 until 4).map { index ->
                     server.accept().use { socket ->
                         socket.soTimeout = 5000
                         val input = socket.getInputStream().buffered()
@@ -400,8 +373,8 @@ class OpenAiClientTest {
                         val length = headers.toString(Charsets.US_ASCII).lineSequence()
                             .first { it.startsWith("Content-Length:", ignoreCase = true) }.substringAfter(':').trim().toInt()
                         val body = JSONObject(String(input.readNBytes(length), Charsets.UTF_8))
-                        val status = if (index == 4) "400 Bad Request" else "200 OK"
-                        val reply = if (index == 4) """{"error":{"message":"tools unsupported"}}"""
+                        val status = if (index == 2) "400 Bad Request" else "200 OK"
+                        val reply = if (index == 2) """{"error":{"message":"tools unsupported"}}"""
                             else """{"choices":[{"message":{"content":"reply"}}]}"""
                         val bytes = reply.toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
@@ -437,11 +410,10 @@ class OpenAiClientTest {
                     .filter { it.getString("role") != "system" }.map { it.getString("content") }
             }
             assertEquals(listOf("old question", "old answer", "first question"), historyAt(0))
-            assertEquals(historyAt(0), historyAt(1))
-            assertEquals(listOf("new session"), historyAt(2))
+            assertEquals(listOf("new session"), historyAt(1))
+            assertEquals(listOf("old question", "old answer", "first question", "reply", "fallback question"), historyAt(2))
             assertEquals(historyAt(2), historyAt(3))
-            assertEquals(historyAt(4), historyAt(5))
-            assertFalse(bodies[5].has("tools"))
+            assertFalse(bodies[3].has("tools"))
         }
     }
 

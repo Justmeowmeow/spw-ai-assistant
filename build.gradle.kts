@@ -10,7 +10,7 @@ plugins {
     alias(libs.plugins.spw.workshop)
 }
 
-val pluginVersion = "1.4.1"
+val pluginVersion = "1.4.2"
 
 group = "com.spw.ai.assistant"
 version = pluginVersion

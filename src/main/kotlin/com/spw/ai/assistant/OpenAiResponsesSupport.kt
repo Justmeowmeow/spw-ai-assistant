@@ -16,7 +16,9 @@ internal data class ResponsesStreamResult(
     val content: String,
     val functionCalls: List<ResponsesFunctionCall>,
     val streamedText: Boolean,
-    val reasoning: String = ""
+    val reasoning: String = "",
+    val outputItems: List<JSONObject> = emptyList(),
+    val incomplete: Boolean = false
 )
 
 /**
@@ -31,6 +33,9 @@ internal class ResponsesSseAccumulator {
     private val reasoningBuilder = StringBuilder()
     private val callsByKey = LinkedHashMap<String, CallBuilder>()
     private val keyByOutputIndex = HashMap<Int, String>()
+    private val outputByIndex = java.util.TreeMap<Int, JSONObject>()
+    private var completed = false
+    private var truncated = false
     var streamedText: Boolean = false
         private set
     var sawReasoning: Boolean = false
@@ -46,13 +51,15 @@ internal class ResponsesSseAccumulator {
         data: String,
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit = {},
-        onReasoningDelta: (String) -> Unit = {}
+        onReasoningDelta: (String) -> Unit = {},
+        onUsage: (JSONObject) -> Unit = {}
     ): Boolean {
         val trimmed = data.trim()
         if (trimmed.isEmpty()) return false
-        if (trimmed == "[DONE]") return true
+        if (trimmed == "[DONE]") { completed = true; return true }
 
         val event = runCatching { JSONObject(trimmed) }.getOrNull() ?: return false
+        event.optJSONObject("response")?.optJSONObject("usage")?.let(onUsage)
         when (event.optString("type", "")) {
             "response.output_text.delta" -> {
                 val delta = event.optString("delta", "")
@@ -119,6 +126,8 @@ internal class ResponsesSseAccumulator {
 
             "response.output_item.done" -> {
                 val item = event.optJSONObject("item") ?: return false
+                val outputIndex = event.optInt("output_index", outputByIndex.size)
+                outputByIndex[outputIndex] = JSONObject(item.toString())
                 if (item.optString("type") == "function_call") {
                     val outIdx = event.optInt("output_index", -1)
                     val key = item.optString("id", "").ifBlank { keyByOutputIndex[outIdx].orEmpty() }.ifBlank { "out_$outIdx" }
@@ -135,7 +144,36 @@ internal class ResponsesSseAccumulator {
                 }
             }
 
-            "response.completed" -> return true
+            "response.completed", "response.incomplete" -> {
+                completed = true
+                truncated = event.optString("type") == "response.incomplete"
+                val output = event.optJSONObject("response")?.optJSONArray("output")
+                if (output != null) {
+                    outputByIndex.clear()
+                    callsByKey.clear()
+                    keyByOutputIndex.clear()
+                    for (i in 0 until output.length()) {
+                        val item = output.optJSONObject(i) ?: continue
+                        // 完成帧可补全丢失的 done 事件，但不重复展示已有增量。
+                        acceptDataLine(JSONObject().put("type", "response.output_item.done").put("output_index", i).put("item", item).toString(), {}, {}, {})
+                    }
+                    if (contentBuilder.isEmpty()) {
+                        for (item in outputByIndex.values) {
+                            if (item.optString("type") != "message") continue
+                            val parts = item.optJSONArray("content") ?: continue
+                            for (i in 0 until parts.length()) {
+                                val part = parts.optJSONObject(i) ?: continue
+                                if (part.optString("type") == "output_text") {
+                                    val text = part.optString("text")
+                                    contentBuilder.append(text)
+                                    onDelta(text)
+                                }
+                            }
+                        }
+                    }
+                }
+                return true
+            }
 
             "response.failed" -> {
                 val errMsg = event.optJSONObject("response")
@@ -169,7 +207,17 @@ internal class ResponsesSseAccumulator {
             content = contentBuilder.toString().trim(),
             functionCalls = calls,
             streamedText = streamedText,
-            reasoning = reasoningBuilder.toString().trim()
+            reasoning = reasoningBuilder.toString().trim(),
+            outputItems = buildList {
+                addAll(outputByIndex.values)
+                if (none { it.optString("type") == "message" } && contentBuilder.isNotBlank())
+                    add(JSONObject().put("role", "assistant").put("content", contentBuilder.toString()))
+                for (call in calls) {
+                    if (none { it.optString("type") == "function_call" && it.optString("call_id") == call.callId })
+                        add(JSONObject().put("type", "function_call").put("call_id", call.callId).put("name", call.name).put("arguments", call.arguments))
+                }
+            },
+            incomplete = !completed || truncated
         )
     }
 }
@@ -198,6 +246,7 @@ internal class OpenAiResponsesRunner(
                 val status = transport.responseCode(conn)
                 val body = transport.readResponseBody(conn, status)
                 if (status == 401 && attempt == 0) {
+                    transport.diagnostics?.authRetry()
                     attempt++
                     continue
                 }
@@ -249,18 +298,18 @@ internal class OpenAiResponsesRunner(
     ): LoopReply {
         val tools = convertToolsToResponsesFormat(toolRegistry.buildChatCompletionToolsSchema())
         val phase = ToolPhase(transport.diagnostics)
-        var anyStreamed = false
         val allReasoning = StringBuilder()
 
-        for (round in 1..(ToolPhase.MAX_ROUNDS + 1)) {
+        for (round in 1..ToolPhase.MAX_ROUNDS) {
             transport.checkCancelled(isCancelled)
-            onStatus(if (phase.completingPlaylist) "正在核对工具处理结果..." else if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
+            onStatus(if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
             val body = JSONObject()
                 .put("model", settings.model)
-                .put("instructions", "$instructions\n\n${phase.instruction}")
+                .put("instructions", "$instructions\n\n$TOOL_LOOP_INSTRUCTION")
                 .put("input", JSONArray(inputItems))
-                .put("tools", if (phase.completingPlaylist) convertToolsToResponsesFormat(AuraToolSchemas.playlistCompletionSchema()) else tools)
+                .put("tools", tools)
                 .put("store", false)
+                .put("include", JSONArray().put("reasoning.encrypted_content"))
                 .put("stream", true)
             applyResponsesReasoningEffort(body, settings.effectiveReasoningEffort)
 
@@ -282,37 +331,18 @@ internal class OpenAiResponsesRunner(
                 },
                 isCancelled = isCancelled
             )
-            if (result.streamedText) anyStreamed = true
-
-            if (result.content.isNotEmpty()) {
-                onActivity(ConversationActivity(result.content, isRoundText = true))
+            transport.checkCancelled(isCancelled)
+            val canContinue = phase.continueAfter(round, result.functionCalls.isNotEmpty())
+            if (result.incomplete || result.functionCalls.isEmpty()) {
+                val text = if (result.incomplete) listOf(result.content, INCOMPLETE_REPLY_NOTICE).filter { it.isNotBlank() }.joinToString("\n\n") else result.content
+                return transport.commitReply(text, allReasoning.toString(), onDelta, isCancelled)
             }
-            if (result.functionCalls.isEmpty()) {
-                if (phase.continueAfter(round, hasToolCalls = false)) {
-                    if (result.content.isNotBlank()) inputItems.add(JSONObject().put("role", "assistant").put("content", result.content))
-                    inputItems.add(JSONObject().put("role", "user").put("content", PLAYLIST_COMPLETION_CONTINUE))
-                    continue
-                }
-                break
-            }
-
-            if (result.content.isNotEmpty()) {
-                inputItems.add(
-                    JSONObject()
-                        .put("role", "assistant")
-                        .put("content", result.content)
-                )
-            }
+            if (result.content.isNotBlank()) onActivity(ConversationActivity(result.content, isRoundText = true))
+            // 回传原始协议项（含加密推理）；不从展示摘要重建推理。
+            inputItems.addAll(result.outputItems)
 
             for (fc in result.functionCalls) {
                 transport.checkCancelled(isCancelled)
-                inputItems.add(
-                    JSONObject()
-                        .put("type", "function_call")
-                        .put("call_id", fc.callId)
-                        .put("name", fc.name)
-                        .put("arguments", fc.arguments)
-                )
                 val args = parseToolArguments(fc.arguments)
                 val toolResult = phase.executeTool(
                     registry = toolRegistry,
@@ -330,41 +360,10 @@ internal class OpenAiResponsesRunner(
                         .put("output", toolResult)
                 )
             }
-            if (!phase.continueAfter(round, hasToolCalls = true)) break
+            if (!canContinue) break
         }
 
-        transport.checkCancelled(isCancelled)
-        onStatus("正在整理最终回复...")
-        val summaryBody = JSONObject()
-            .put("model", settings.model)
-            .put("instructions", "$instructions\n\n${finalReplyInstruction(phase.limitReached, phase.playlistCreated)}")
-            .put("input", JSONArray(inputItems))
-            .put("store", false)
-            .put("stream", true)
-        applyResponsesReasoningEffort(summaryBody, settings.effectiveReasoningEffort)
-        var finalReasoningStarted = false
-        val summary = postResponsesStream(
-            settings = settings,
-            body = summaryBody,
-            onDelta = onDelta,
-            onReasoning = { onStatus("正在深度思考...") },
-            onReasoningDelta = { piece ->
-                if (!finalReasoningStarted && allReasoning.isNotEmpty()) {
-                    allReasoning.append("\n\n")
-                    onReasoningDelta("\n\n")
-                }
-                finalReasoningStarted = true
-                allReasoning.append(piece)
-                onReasoningDelta(piece)
-            },
-            isCancelled = isCancelled
-        )
-        if (summary.streamedText) anyStreamed = true
-        return LoopReply(
-            text = summary.content.ifEmpty { if (phase.limitReached) "本次对话已达到插件的工具处理轮次上限，请查看已有操作结果和卡片。" else "模型未返回回答，请重试。" },
-            streamed = anyStreamed,
-            reasoning = allReasoning.toString().trim()
-        )
+        return transport.commitReply(phase.limitReply(), allReasoning.toString(), onDelta, isCancelled)
     }
 
     private fun postResponsesStream(
@@ -394,13 +393,16 @@ internal class OpenAiResponsesRunner(
                 val status = transport.responseCode(conn)
                 if (status == 401 && attempt == 0) {
                     transport.readResponseBody(conn, status)
+                    transport.diagnostics?.authRetry()
                     attempt++
                     continue
                 }
                 if (status !in 200..299) {
                     val errBody = transport.readResponseBody(conn, status)
-                    if (status in 400..422 && body.has("reasoning")) {
+                    if (status in 400..422 && body.has("reasoning") && errBody.contains("reasoning", ignoreCase = true) &&
+                        listOf("unsupported", "not support", "unknown", "unrecognized", "extra").any { errBody.contains(it, ignoreCase = true) }) {
                         val stripped = JSONObject(body.toString()).apply { remove("reasoning") }
+                        transport.diagnostics?.compatibilityRetry()
                         transport.finishRequest(conn)
                         return postResponsesStream(
                             settings = settings,
@@ -423,7 +425,10 @@ internal class OpenAiResponsesRunner(
                         val trimmed = line.trim()
                         if (trimmed.startsWith("data:")) {
                             val data = trimmed.removePrefix("data:").trim()
-                            val done = accumulator.acceptDataLine(data, onDelta, onReasoning, onReasoningDelta)
+                            val done = accumulator.acceptDataLine(data, { piece ->
+                                transport.receivedText(conn, piece)
+                                onDelta(piece)
+                            }, onReasoning, onReasoningDelta, { usage -> transport.recordUsage(conn, usage, "responses") })
                             if (done) break
                         }
                     }

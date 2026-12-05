@@ -416,7 +416,7 @@ class OverlayPlacementTest {
     }
 
     @Test
-    fun `process starts collapsed opens and closes with one click and stays open while streaming`() {
+    fun `process starts expanded supports one click toggles and collapses on completion`() {
         val field = Class.forName("com.spw.ai.assistant.AiThemeKt").getDeclaredField("LightSpwPalette")
         field.isAccessible = true
         val palette = field.get(null) as SpwPalette
@@ -432,15 +432,24 @@ class OverlayPlacementTest {
                 }
             }
         }) { scene, frame ->
-            assertTrue(height in 1f..30f, "默认只显示折叠入口")
+            assertTrue(height > 60f, "处理中默认展开")
+            scene.mouseClick(Offset(20f, 12f), Offset(21f, 12f))
+            repeat(20) { frame() }
+            assertTrue(height <= 30f, "单击应收起")
+            text += "继续查找。"
+            repeat(20) { frame() }
+            assertTrue(height <= 30f, "同一处理阶段更新不重置手动收起")
             scene.mouseClick(Offset(20f, 12f), Offset(21f, 12f))
             repeat(20) { frame() }
             assertTrue(height > 60f, "单击应展开真实内容")
             live = false
             text += "处理完成。"
             repeat(20) { frame() }
-            assertTrue(height > 60f, "流式更新和完成不能重置展开状态")
+            assertTrue(height <= 30f, "处理结束自动收起")
             scene.mouseClick(Offset(20f, 12f), Offset(21f, 12f))
+            repeat(20) { frame() }
+            assertTrue(height > 60f, "完成后可手动展开")
+            scene.mouseClick(Offset(20f, 12f), Offset(20f, 12f))
             repeat(20) { frame() }
             assertTrue(height <= 30f, "单击应收起")
             scene.mouseClick(Offset(20f, 12f), Offset(20f, 12f))

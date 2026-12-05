@@ -8,6 +8,10 @@ from pathlib import Path
 
 
 NUMBERS = (
+    "first_received_text_ms", "last_response_finished_ms", "auth_retries", "compatibility_retries",
+    "usage_attempts", "usage_complete_attempts", "usage_missing_attempts",
+    "reported_input_tokens", "reported_output_tokens", "reported_cached_input_tokens",
+    "reported_cache_creation_input_tokens", "reported_reasoning_tokens",
     "elapsed_ms", "first_final_text_ms", "http_attempts", "request_body_bytes",
     "max_request_body_bytes", "tool_schema_bytes", "max_tool_schema_bytes", "max_tools",
     "http_errors", "http_header_ms_total", "http_elapsed_ms_total", "tool_elapsed_ms_total",
@@ -60,7 +64,7 @@ def summarize(lines):
             },
         }
     return {"requests": len(rows), "invalid_metric_records": invalid, "protocols": groups,
-            "task_success_rate": None, "note": "返回回复、工具执行成功及待确认均不能证明用户任务完成；任务成功率需独立验收。首段正文耗时包含曲库准备与工具阶段。HTTP 耗时包含传输、服务端等待与流读取。"}
+            "task_success_rate": None, "note": "返回回复、工具执行成功及待确认均不能证明用户任务完成；任务成功率需独立验收。正文提交耗时包含曲库准备、工具调用与整轮缓冲；首次接收文本另列。reported token 是服务端已报告的分项累计，缺失不记零；缓存和推理明细不能与总量重复相加，需结合 usage 缺失与完整次数判断。HTTP 耗时包含传输、服务端等待与流读取。"}
 
 
 def main():

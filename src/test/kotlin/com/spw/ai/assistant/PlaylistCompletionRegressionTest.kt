@@ -121,103 +121,104 @@ class PlaylistCompletionRegressionTest {
     }
 
     @Test
-    fun `candidates reach a real card after early stop past the old limit and at the current limit`() {
-        for (provider in providers) for (rounds in listOf(1, 6, ToolPhase.MAX_ROUNDS)) {
+    fun `normal playlist generation uses only search proposal and real answer rounds`() {
+        for (provider in providers) for (searches in listOf(1, 6, 16)) {
             val proposals = mutableListOf<PlaylistProposal>()
             val played = mutableListOf<String>()
-            val search = response(provider, tool = "search_tracks")
-            val ready = response(provider, "已选好 #1，卡片还未提交。")
-            val card = response(provider, tool = "propose_playlist", args = """{"title":"推荐","track_indices":[1]}""", id = "card1")
-            val replies = List(rounds) { search } + (if (rounds < ToolPhase.MAX_ROUNDS) listOf(ready) else emptyList()) + listOf(card, response(provider, "卡片已生成。"))
+            val replies = List(searches) { response(provider, tool = "search_tracks") } + listOf(
+                response(provider, tool = "propose_playlist", args = """{"title":"推荐","track_indices":[1]}""", id = "card1"),
+                response(provider, "请点击卡片播放。"))
             val requests = serve(replies) { port ->
-                assertEquals("卡片已生成。", complete(provider, port, "选一首歌并生成推荐歌单", proposals, played))
-                assertEquals(listOf("Song"), proposals.single().tracks.map { it.item.title }, "$provider/$rounds must actually submit the card")
+                assertEquals("请点击卡片播放。", complete(provider, port, "生成推荐歌单", proposals, played))
+                assertEquals(listOf("Song"), proposals.single().tracks.map { it.item.title })
                 assertTrue(played.isEmpty())
             }
-            assertEquals(replies.size, requests.size)
-            requests.take(rounds).forEach { request ->
-                assertTrue("search_tracks" in names(provider, request), "普通工具阶段必须能继续查询：$provider/$rounds")
-            }
-            if (rounds < ToolPhase.MAX_ROUNDS) {
-                assertTrue("search_tracks" in names(provider, requests[rounds]), "旧六轮边界不能提前进入受限收尾")
-            }
-            assertEquals(listOf("propose_playlist"), names(provider, requests[requests.lastIndex - 1]))
-            if (provider == ApiProvider.CUSTOM) assertEquals("none", requests.last().getString("tool_choice"))
-            else assertFalse(requests.last().has("tools"))
-            assertTrue(requests.last().toString().contains("card1"), "最终回复必须收到真实卡片工具结果")
+            assertEquals(searches + 2, requests.size)
+            assertTrue(requests.all { names(provider, it).size == AuraToolSchemas.toolNames().size })
+            assertTrue(requests.last().toString().contains("card1"))
         }
     }
 
     @Test
-    fun `completion cannot execute unrelated playback tools or fabricate a card with invalid indices`() {
-        for (provider in providers) for ((tool, args) in listOf(
-            "control_playback" to """{"action":"play"}""",
-            "propose_playlist" to """{"title":"错误编号","track_indices":[999]}""")) {
+    fun `round eighteen executes returned tools and delivers local status without a nineteenth request`() {
+        for (provider in providers) for (lastTool in listOf("search_tracks", "propose_playlist", "personal_preferences")) {
             val proposals = mutableListOf<PlaylistProposal>()
             val played = mutableListOf<String>()
-            val replies = listOf(response(provider, tool = "search_tracks"), response(provider, "就绪。"),
-                response(provider, tool = tool, args = args, id = "rejected"), response(provider, "未能生成卡片。"))
-            val requests = serve(replies) { port ->
-                assertEquals("未能生成卡片。", complete(provider, port, "帮我选歌", proposals, played))
-                assertTrue(proposals.isEmpty())
-                assertTrue(played.isEmpty(), "受限收尾不能操作播放器")
+            val args = when (lastTool) {
+                "propose_playlist" -> """{"title":"推荐","track_indices":[1]}"""
+                "personal_preferences" -> """{"action":"remember","rule":"测试规则"}"""
+                else -> "{}"
             }
-            assertEquals(listOf("propose_playlist"), names(provider, requests[2]))
-            assertTrue(requests.last().toString().contains("rejected"), "拒绝结果仍需回传原工具 ID")
-        }
-    }
-
-    @Test
-    fun `a library question can complete without creating an unsolicited playlist`() {
-        for (provider in providers) {
-            val proposals = mutableListOf<PlaylistProposal>()
-            val played = mutableListOf<String>()
-            val replies = listOf(response(provider, tool = "search_tracks"), response(provider, "查询完成。"),
-                response(provider), response(provider, "曲库中有这首歌。"))
+            val replies = List(17) { response(provider, tool = "search_tracks") } + response(provider, tool = lastTool, args = args)
             val requests = serve(replies) { port ->
-                assertEquals("曲库中有这首歌。", complete(provider, port, "曲库里有没有 Song？只回答问题", proposals, played))
-                assertTrue(proposals.isEmpty())
+                val text = complete(provider, port, "生成歌单", proposals, played)
+                assertTrue(text.contains("18 轮"))
+                assertTrue(text.contains("不是服务商账号额度耗尽"))
+                assertEquals(if (lastTool == "propose_playlist") 1 else 0, proposals.size)
+                if (lastTool == "personal_preferences") assertTrue(text.contains("待确认 1 项"))
                 assertTrue(played.isEmpty())
             }
-            assertEquals(listOf("propose_playlist"), names(provider, requests[2]))
-            assertFalse(requests[2].toString().contains("\"tool_choice\":\"required\""))
+            assertEquals(18, requests.size)
         }
     }
 
     @Test
-    fun `an already submitted playlist does not trigger another completion or repeat a host action`() {
-        for (provider in providers) {
+    fun `queries and undelivered playlist requests finish without automatic verification`() {
+        for (provider in providers) for (prompt in listOf("曲库里有没有 Song？", "生成推荐歌单")) {
             val proposals = mutableListOf<PlaylistProposal>()
             val played = mutableListOf<String>()
-            val replies = listOf(response(provider, tool = "propose_playlist", args = """{"title":"已提交","track_indices":[1]}"""),
-                response(provider, "已经完成。"), response(provider, "请点击卡片播放。"))
-            val requests = serve(replies) { port ->
-                assertEquals("请点击卡片播放。", complete(provider, port, "生成歌单", proposals, played))
-                assertEquals(1, proposals.size)
-                assertTrue(played.isEmpty())
-            }
-            assertTrue(names(provider, requests[1]).size > 1, "已完成卡片不能进入受限收尾")
-            assertFalse(requests.last().toString().contains(PLAYLIST_COMPLETION_CONTINUE))
-        }
-    }
-
-    @Test
-    fun `cancellation at the completion boundary prevents the card request and final answer`() {
-        for (provider in providers) {
-            val proposals = mutableListOf<PlaylistProposal>()
-            val played = mutableListOf<String>()
-            val cancellation = RequestCancellation()
-            val replies = listOf(response(provider, tool = "search_tracks"), response(provider, "就绪。"))
-            val requests = serve(replies) { port ->
-                assertFailsWith<InterruptedException> {
-                    complete(provider, port, "生成歌单", proposals, played, ConversationEvents(onStatus = {
-                        if (it == "正在核对工具处理结果...") cancellation.signal().forEach { cancel -> cancel() }
-                    }), cancellation)
-                }
+            val requests = serve(listOf(response(provider, tool = "search_tracks"), response(provider, "找到一首歌，尚未生成卡片。"))) { port ->
+                assertEquals("找到一首歌，尚未生成卡片。", complete(provider, port, prompt, proposals, played))
                 assertTrue(proposals.isEmpty())
                 assertTrue(played.isEmpty())
             }
             assertEquals(2, requests.size)
+        }
+    }
+
+    @Test
+    fun `invalid playlist indices are returned to the model with no fabricated card or extra rewrite`() {
+        for (provider in providers) {
+            val proposals = mutableListOf<PlaylistProposal>()
+            val played = mutableListOf<String>()
+            val requests = serve(listOf(response(provider, tool = "propose_playlist", args = """{"title":"错误编号","track_indices":[999]}""", id = "bad1"),
+                response(provider, "无法生成：编号无效。"))) { port ->
+                assertEquals("无法生成：编号无效。", complete(provider, port, "生成歌单", proposals, played))
+                assertTrue(proposals.isEmpty())
+                assertTrue(played.isEmpty())
+            }
+            assertTrue(requests.last().toString().contains("bad1"))
+        }
+    }
+
+    @Test
+    fun `explicit playback remains available and executes once before answering`() {
+        for (provider in providers) {
+            val proposals = mutableListOf<PlaylistProposal>()
+            val played = mutableListOf<String>()
+            serve(listOf(response(provider, tool = "control_playback", args = """{"action":"pause"}"""), response(provider, "已暂停。"))) { port ->
+                assertEquals("已暂停。", complete(provider, port, "暂停播放", proposals, played))
+                assertEquals(listOf("pause"), played)
+            }
+        }
+    }
+
+    @Test
+    fun `cancelling a buffered final round prevents commit and additional requests`() {
+        for (provider in providers) {
+            val proposals = mutableListOf<PlaylistProposal>()
+            val played = mutableListOf<String>()
+            val cancellation = RequestCancellation()
+            val body = StringBuilder()
+            serve(listOf(response(provider, tool = "search_tracks"), response(provider, "就绪。"))) { port ->
+                assertFailsWith<InterruptedException> {
+                    complete(provider, port, "生成歌单", proposals, played, ConversationEvents(
+                        onDraft = { cancellation.signal().forEach { cancel -> cancel() } }, onDelta = { body.append(it) }), cancellation)
+                }
+                assertEquals("", body.toString())
+                assertTrue(proposals.isEmpty())
+                assertTrue(played.isEmpty())
+            }
         }
     }
 }

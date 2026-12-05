@@ -93,7 +93,8 @@ class P1UiProbeTest {
                 }
                 fun belowHeader(text: String) {
                     assertEquals(1, count(text))
-                    assertTrue(h.text(text).boundsInRoot.top >= h.text("处理中 · 4.0 秒").boundsInRoot.bottom)
+                    val header = if (streaming && message.content.isBlank()) "处理中 · 4.0 秒" else "用时 4.0 秒"
+                    assertTrue(h.text(text).boundsInRoot.top >= h.text(header).boundsInRoot.bottom)
                 }
                 h.scene.setContent {
                     CompositionLocalProvider(LocalAuraReducedMotion provides true) {
@@ -105,8 +106,7 @@ class P1UiProbeTest {
                 stream.appendDraft("先找到这首歌，")
                 publish()
                 assertEquals("", message.content)
-                assertEquals(0, count("先找到这首歌，"), "未归类文字不能闪进正文")
-                h.click("处理中 · 4.0 秒")
+                assertEquals(1, count("先分析歌曲特征。"), "处理过程自动展开")
                 belowHeader("先找到这首歌，")
                 stream.appendDraft("再看看曲库。")
                 publish()
@@ -149,12 +149,11 @@ class P1UiProbeTest {
                 ordered.zipWithNext().forEach { (a, b) ->
                     assertTrue(h.text(a).boundsInRoot.bottom <= h.text(b).boundsInRoot.top, "$a must precede $b")
                 }
-                h.click("处理中 · 4.0 秒")
-                assertEquals(0, count("已选出 16 首歌曲。"))
                 stream.appendActivity(ConversationActivity("已选出 16 首歌曲。", isRoundText = true))
                 stream.appendContent("这份歌单")
                 publish()
                 assertTrue(streaming)
+                assertEquals(0, count("已选出 16 首歌曲。"), "正文开始时自动收起过程")
                 belowHeader("这份歌单")
                 val firstBodyTop = h.text("这份歌单").boundsInRoot.top
                 stream.appendContent("已准备好，点击即可播放。")
@@ -174,6 +173,61 @@ class P1UiProbeTest {
                 h.text("用时 4.0 秒")
             }
         }
+    }
+
+    @Test
+    fun `process collapses before the answer and keeps manual review until the message changes`() {
+        val output = TestWorkspace.directory("process-display-")
+        for (dark in listOf(false, true)) for (reducedMotion in listOf(false, true)) {
+            var message by mutableStateOf(UiChatMessage(1, "Aura", "", "assistant",
+                reasoning = "正在分析你的请求。", reasoningDurationMs = 10000))
+            var streaming by mutableStateOf(true)
+            Harness(IntSize(740, 450)).use { h ->
+                fun shown(text: String) = h.nodes().count { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
+                }
+                h.scene.setContent {
+                    CompositionLocalProvider(LocalAuraReducedMotion provides reducedMotion) {
+                        Box(Modifier.fillMaxSize().background(palette(dark).canvasBg)) {
+                            ChatBubble(message, palette(dark), isStreaming = streaming, onPlayPlaylist = { _, _ -> })
+                        }
+                    }
+                }
+                repeat(4) { h.frame() }
+                assertEquals(1, shown("正在分析你的请求。"), "处理时自动展开")
+                if (reducedMotion) h.capture(output.resolve("${if (dark) "dark" else "light"}-working.png"), IntSize(740, 450))
+
+                message = message.copy(content = "已为你整理好结果。")
+                h.frame()
+                assertTrue(streaming, "正文提交可先于 busy 清除")
+                assertEquals(0, shown("正在分析你的请求。"), "正文出现的第一帧就收起，不等待退出动画")
+                assertEquals(1, shown("已为你整理好结果。"))
+                h.text("用时 10 秒")
+                val answerTop = h.text("已为你整理好结果。").boundsInRoot.top
+                repeat(20) { h.frame() }
+                assertEquals(answerTop, h.text("已为你整理好结果。").boundsInRoot.top, "正文不随旧过程退场上下移动")
+                if (reducedMotion) h.capture(output.resolve("${if (dark) "dark" else "light"}-finished.png"), IntSize(740, 450))
+
+                h.click("用时 10 秒")
+                repeat(20) { h.frame() }
+                assertEquals(1, shown("正在分析你的请求。"), "完成后可以重新展开")
+                streaming = false
+                repeat(4) { h.frame() }
+                assertEquals(1, shown("正在分析你的请求。"), "清除 busy 不应再次折叠用户已展开的过程")
+
+                message = message.copy(id = 2)
+                h.frame()
+                assertEquals(0, shown("正在分析你的请求。"), "切换历史消息后恢复默认收起")
+                message = message.copy(id = 3, content = "")
+                streaming = true
+                repeat(4) { h.frame() }
+                assertEquals(1, shown("正在分析你的请求。"))
+                streaming = false
+                h.frame()
+                assertEquals(0, shown("正在分析你的请求。"), "取消或结束且无正文时也收起")
+            }
+        }
+        println("Process display previews: $output")
     }
 
     @Test
@@ -257,7 +311,7 @@ class P1UiProbeTest {
     }
 
     @Test
-    fun `streaming round explanation remains accessible by expanding the process`() {
+    fun `streaming round explanation expands automatically and supports manual folding`() {
         var message by mutableStateOf(UiChatMessage(1, "Aura", "先查询本地曲库。", "assistant"))
         Harness(IntSize(740, 450)).use { h ->
             h.scene.setContent {
@@ -272,7 +326,9 @@ class P1UiProbeTest {
                 ConversationActivity("查询曲库", id = "query", toolName = "search_tracks", status = ActivityStatus.RUNNING)))
             repeat(4) { h.frame() }
             fun shown() = h.nodes().count { it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text == "先查询本地曲库。" } == true }
-            assertEquals(0, shown(), "归类后随过程区收起")
+            assertEquals(1, shown(), "处理中的过程自动展开")
+            h.click("处理中…")
+            assertEquals(0, shown(), "允许手动收起")
             h.click("处理中…")
             assertEquals(1, shown(), "展开后保留操作说明且不重复显示")
             assertTrue(h.text("先查询本地曲库。").boundsInRoot.top >= h.text("处理中…").boundsInRoot.bottom)

@@ -1,4 +1,4 @@
-# Aura 原生 CLI / MCP 接入指南（v1.4.1）
+# Aura 原生 CLI / MCP 接入指南（v1.4.2）
 
 `timer` 与内嵌对话使用同一工具入口。例如调用 timer 的 arguments：
 

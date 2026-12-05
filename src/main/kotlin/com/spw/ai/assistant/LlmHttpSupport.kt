@@ -14,7 +14,8 @@ internal data class StreamCompletionResult(
     val toolCalls: JSONArray?,
     val streamedText: Boolean,
     val reasoning: String = "",
-    val hasUnparsedToolMarkup: Boolean = false
+    val hasUnparsedToolMarkup: Boolean = false,
+    val incomplete: Boolean = false
 )
 
 internal data class LoopReply(
@@ -25,37 +26,23 @@ internal data class LoopReply(
 
 internal const val UNPARSED_TOOL_NOTICE = "模型返回了无法识别的工具调用格式，这些调用没有执行。请先核实已有的操作结果与确认卡片，不要重复提交已完成的操作。"
 
-internal const val TOOL_PHASE_INSTRUCTION = "当前是工具处理阶段。先完成用户要求的实际工具工作，不生成最终回答。选出候选不等于完成歌单：用户要求即时推荐或整理可播放歌单时，必须通过 propose_playlist 成功提交卡片，再结束工具阶段。其他操作也以真实工具结果或待确认预览为准；用户只要求定时生成时，以成功安排任务为准，不提前生成卡片。任务完成、无需工具或确实无法继续时才结束，最多用一句话说明状态。不要重复执行已完成操作，最终回答将在下一阶段生成。"
+internal const val TOOL_LOOP_INSTRUCTION = "根据用户原问题完成必要的工具工作，再直接回答。无需工具时直接回答，不要为了阶段切换再次生成已有回答。用户要求即时推荐歌单时，使用真实曲库编号调用 propose_playlist 提交卡片，等待用户点击播放；只查询或安排定时任务时不额外生成歌单。以真实工具回执和待确认预览为准，不重复已完成操作，不声称未执行的操作已完成。"
+internal const val INCOMPLETE_REPLY_NOTICE = "本轮响应未正常完成，未执行本轮工具调用，也没有自动重试；请核实已有操作结果。"
 
-internal const val PLAYLIST_COMPLETION_INSTRUCTION = "正在核对本轮工具处理结果，本轮还没有成功生成歌单卡片。如果用户原问题要求即时推荐或整理可播放歌单，而且现有工具结果已给出可用的真实曲库编号，现在调用 propose_playlist 提交卡片；不能把候选已选好当作已完成。保留已选曲目及顺序，不再检索。用户仅提问、没有要求歌单，或没有足够的真实编号时，不调用工具并简短说明状态。用户只要求定时生成且已成功安排任务时，不提前生成卡片。不要为完成核对擅自新增歌单需求。此步只开放歌单卡片提交，不能操作播放器、重放其他操作或安排定时任务。"
-internal const val PLAYLIST_COMPLETION_CONTINUE = "请按本阶段指令核对原始用户请求，完成尚未提交的歌单卡片；没有该需求或缺少真实编号时直接结束核对。"
-internal const val PLAYLIST_COMPLETION_TOOL_ERROR = "当前仅允许补交尚未生成的歌单卡片，此调用没有执行；请根据已有真实结果回答，不要重试其他操作。"
-
-internal fun finalReplyInstruction(toolLimitReached: Boolean, playlistCreated: Boolean = false): String =
-    (if (toolLimitReached && !playlistCreated) "本次对话已达到插件的 ${ToolPhase.MAX_ROUNDS} 轮工具处理上限；这不表示模型服务商的账号额度用尽。" else "工具处理阶段已结束。") +
-        (if (playlistCreated) "已通过工具成功生成歌单卡片，等待用户点击播放；不要说卡片未提交。" else "本轮没有成功生成歌单卡片。若用户要求歌单，如实说明已有结果和未完成原因，不要用账号额度不足代替实际原因；用户未要求歌单时无需提及卡片。") +
-        "现在直接回答用户原问题，按需使用已有的真实工具结果。明确哪些已执行、哪些待用户确认、哪些尚未处理；不需要工具的问题正常回答。任务已完成时正常交付，不提工具轮次限制，不要求用户再回复一句才交付。不要继续调用或在正文模拟工具，不要声称未执行的操作已完成。"
-
-/** 查询结束或达到轮次上限时，为尚未提交的卡片保留一次只读收尾机会。 */
+/** 只统计正常工具轮；不为核对歌单或生成结尾额外请求模型。 */
 internal class ToolPhase(private val diagnostics: RequestDiagnostics? = null) {
     companion object { const val MAX_ROUNDS = 18 }
-    private var hasLibraryToolResult = false
     var playlistCreated = false
         private set
-    var completingPlaylist = false
-        private set
-    var limitReached = false
-        private set
-
-    val instruction: String get() = if (completingPlaylist) PLAYLIST_COMPLETION_INSTRUCTION else TOOL_PHASE_INSTRUCTION
-    fun acceptsTool(name: String): Boolean = !completingPlaylist || (name == "propose_playlist" && !playlistCreated)
+    private val results = ActivityStatus.entries.associateWith { 0 }.toMutableMap()
 
     fun executeTool(registry: AuraToolRegistry, name: String, args: JSONObject?, onStatus: (String) -> Unit,
                     onProposal: (PlaylistProposal) -> Unit, onPendingAction: (PendingHostAction) -> Unit,
                     onActivity: (ConversationActivity) -> Unit): String {
-        if (args == null || !acceptsTool(name)) {
+        if (args == null) {
             diagnostics?.rejectedCall()
-            return if (args == null) INVALID_TOOL_ARGUMENTS else PLAYLIST_COMPLETION_TOOL_ERROR
+            results[ActivityStatus.FAILED] = results.getValue(ActivityStatus.FAILED) + 1
+            return INVALID_TOOL_ARGUMENTS
         }
         val started = diagnostics?.toolStarted()
         var status = ActivityStatus.UNKNOWN
@@ -67,22 +54,33 @@ internal class ToolPhase(private val diagnostics: RequestDiagnostics? = null) {
             }, onPendingAction, {
                 if (it.status != ActivityStatus.RUNNING) status = it.status
                 onActivity(it)
-            }).also {
-                if (AuraToolSchemas.requiresLibrary(name, args)) hasLibraryToolResult = true
-            }
+            })
         } finally {
-            if (started != null) diagnostics?.toolFinished(started, status)
+            results[status] = results.getValue(status) + 1
+            if (started != null) diagnostics.toolFinished(started, status)
         }
     }
 
     fun continueAfter(round: Int, hasToolCalls: Boolean): Boolean {
-        diagnostics?.roundCompleted(round, completingPlaylist, hasToolCalls && !completingPlaylist && round == MAX_ROUNDS)
-        if (completingPlaylist) return false
-        if (hasToolCalls && round < MAX_ROUNDS) return true
-        limitReached = hasToolCalls && round == MAX_ROUNDS
-        completingPlaylist = hasLibraryToolResult && !playlistCreated
-        return completingPlaylist
+        diagnostics?.roundCompleted(round, false, hasToolCalls && round == MAX_ROUNDS)
+        return hasToolCalls && round < MAX_ROUNDS
     }
+
+    fun limitReply(): String = buildString {
+        append("已达到本次请求的 $MAX_ROUNDS 轮工具处理上限，已停止继续请求模型。这不是服务商账号额度耗尽。")
+        append("\n本次工具回执：完成 ${results.getValue(ActivityStatus.COMPLETE)} 项，待确认 ${results.getValue(ActivityStatus.WAITING)} 项，失败 ${results.getValue(ActivityStatus.FAILED)} 项，结果待核实 ${results.getValue(ActivityStatus.UNKNOWN)} 项。")
+        if (playlistCreated) append("歌单卡片已生成，等待你点击播放。")
+        append("请查看处理过程和已有卡片；待确认操作仍需确认，结果待核实的操作不要重复执行。")
+    }
+}
+
+/** 正文只提交已有文字一次，绝不请求模型重新生成；取消后不提交缓存。 */
+internal fun LlmHttpTransport.commitReply(text: String, reasoning: String, onDelta: (String) -> Unit,
+                                        isCancelled: () -> Boolean): LoopReply {
+    checkCancelled(isCancelled)
+    val finalText = text.ifBlank { "模型未返回回答，未自动重新生成。请查看已有操作结果。" }
+    onDelta(finalText)
+    return LoopReply(finalText, true, reasoning.trim())
 }
 
 /** 只隔离已知协议标记，不将正文中的标记或参数解释为可执行工具。 */
@@ -137,6 +135,10 @@ internal class SseAccumulator {
     var sawReasoning: Boolean = false
         private set
 
+    var completed = false
+        private set
+    private var truncated = false
+
     private class ToolCallBuilder {
         var id: String = ""
         var type: String = "function"
@@ -148,17 +150,26 @@ internal class SseAccumulator {
         data: String,
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit = {},
-        onReasoningDelta: (String) -> Unit = {}
+        onReasoningDelta: (String) -> Unit = {},
+        onUsage: (JSONObject) -> Unit = {}
     ): Boolean {
         val trimmed = data.trim()
         if (trimmed.isEmpty()) return false
-        if (trimmed == "[DONE]") return true
+        if (trimmed == "[DONE]") {
+            completed = true
+            return true
+        }
 
         val chunk = runCatching { JSONObject(trimmed) }.getOrNull() ?: return false
+        chunk.optJSONObject("usage")?.let(onUsage)
         val choices = chunk.optJSONArray("choices") ?: return false
         if (choices.length() == 0) return false
 
         val choice = choices.optJSONObject(0) ?: return false
+        if (!choice.isNull("finish_reason")) {
+            completed = true
+            truncated = choice.optString("finish_reason") !in listOf("stop", "tool_calls", "function_call")
+        }
         val delta = choice.optJSONObject("delta") ?: choice.optJSONObject("message") ?: return false
 
         val reasoning = when {
@@ -228,7 +239,8 @@ internal class SseAccumulator {
             content = contentBuilder.toString().trim(),
             toolCalls = toolCalls,
             streamedText = streamedText,
-            reasoning = reasoningBuilder.toString().trim()
+            reasoning = reasoningBuilder.toString().trim(),
+            incomplete = !completed || truncated
         )
     }
 }
@@ -307,6 +319,14 @@ internal class LlmHttpTransport(
             os.write(bytes)
             os.flush()
         }
+    }
+
+    fun receivedText(conn: HttpURLConnection, piece: String) {
+        if (piece.isNotEmpty()) attempts[conn]?.receivedText()
+    }
+
+    fun recordUsage(conn: HttpURLConnection, usage: JSONObject, protocol: String) {
+        attempts[conn]?.usage(usage, protocol)
     }
 
     fun responseCode(conn: HttpURLConnection): Int = conn.responseCode.also { attempts[conn]?.headers(it) }

@@ -332,7 +332,6 @@ internal object AuraToolSchemas {
     }
 
     fun buildChatCompletionToolsSchema(): JSONArray = JSONArray(definitions.values.map { JSONObject(it.schema.toString()) })
-    fun playlistCompletionSchema(): JSONArray = JSONArray().put(JSONObject(definitions.getValue("propose_playlist").schema.toString()))
     fun toolNames(): Set<String> = definitions.keys
     fun label(name: String): String = definitions[name]?.label ?: "调用工具"
     fun requiresLibrary(name: String, args: JSONObject = JSONObject()): Boolean =

@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -543,7 +544,7 @@ internal fun ChatBubble(
                 reasoning = msg.reasoning,
                 activities = msg.activities,
                 durationMs = msg.reasoningDurationMs,
-                isThinkingLive = isStreaming,
+                isThinkingLive = isStreaming && msg.content.isBlank(),
                 palette = palette,
                 modifier = Modifier.widthIn(max = ChatTextMaxWidth).fillMaxWidth()
             )
@@ -908,7 +909,8 @@ internal fun ReasoningCollapsibleBlock(
     activities: List<ConversationActivity> = emptyList(),
     modifier: Modifier = Modifier
 ) {
-    var expanded by remember(messageId) { mutableStateOf(false) }
+    // 自动展开当前处理；正文开始或请求结束时重置为收起，手动切换在同一阶段内保留。
+    var expanded by remember(messageId, isThinkingLive) { mutableStateOf(isThinkingLive) }
     val headerInteraction = remember(messageId) { MutableInteractionSource() }
     val headerHovered by headerInteraction.collectIsHoveredAsState()
     val title = when {
@@ -933,21 +935,24 @@ internal fun ReasoningCollapsibleBlock(
                 ChevronIcon(expanded = false, color = if (headerHovered) palette.textPrimary else palette.textMuted)
             }
         }
-        AnimatedVisibility(
-            visibleState = auraVisibilityState(expanded),
-            enter = fadeIn(auraTween(140)) + expandVertically(auraTween(160)),
-            exit = shrinkVertically(auraTween(130)) + fadeOut(auraTween(110))
-        ) {
-            Column(Modifier.fillMaxWidth().padding(top = 5.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (activities.isEmpty()) {
-                    MarkdownContent(raw = reasoning, palette = palette)
-                } else {
-                    activities.forEach { activity ->
-                        if (activity.toolName.isEmpty()) {
-                            if (activity.text.isNotBlank()) MarkdownContent(raw = activity.text.trim(), palette = palette)
-                        } else {
-                            ConversationActivityRow(activity, palette)
+        // 阶段切换时立即收起，避免退场中的过程与正文同时出现、挤动正文。
+        key(messageId, isThinkingLive) {
+            AnimatedVisibility(
+                visibleState = auraVisibilityState(expanded),
+                enter = fadeIn(auraTween(140)) + expandVertically(auraTween(160)),
+                exit = shrinkVertically(auraTween(130)) + fadeOut(auraTween(110))
+            ) {
+                Column(Modifier.fillMaxWidth().padding(top = 5.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (activities.isEmpty()) {
+                        MarkdownContent(raw = reasoning, palette = palette)
+                    } else {
+                        activities.forEach { activity ->
+                            if (activity.toolName.isEmpty()) {
+                                if (activity.text.isNotBlank()) MarkdownContent(raw = activity.text.trim(), palette = palette)
+                            } else {
+                                ConversationActivityRow(activity, palette)
+                            }
                         }
                     }
                 }

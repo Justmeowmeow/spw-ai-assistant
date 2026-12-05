@@ -127,11 +127,11 @@ class RequestDiagnosticsTest {
     @Test fun allProtocolsMeasureActualWireBytesAndOfflineTaskContracts() {
         val measurements = JSONArray()
         val scenarios = linkedMapOf(
-            "question" to listOf(Call(), Call()),
-            "playlist" to listOf(Call("search_tracks"), Call("propose_playlist", """{"title":"合成歌单","track_indices":[1]}"""), Call(), Call()),
-            "read_only_query" to listOf(Call("search_tracks"), Call(), Call(), Call()),
-            "preference_preview" to listOf(Call("personal_preferences", """{"action":"remember","rule":"推荐合成曲目"}"""), Call(), Call()),
-            "rejected_action" to listOf(Call("control_playback", """{"action":"invalid"}"""), Call(), Call())
+            "question" to listOf(Call()),
+            "playlist" to listOf(Call("search_tracks"), Call("propose_playlist", """{"title":"合成歌单","track_indices":[1]}"""), Call()),
+            "read_only_query" to listOf(Call("search_tracks"), Call()),
+            "preference_preview" to listOf(Call("personal_preferences", """{"action":"remember","rule":"推荐合成曲目"}"""), Call()),
+            "rejected_action" to listOf(Call("control_playback", """{"action":"invalid"}"""), Call())
         )
         for (protocol in listOf("chat_completions", "responses", "anthropic")) for ((scenario, calls) in scenarios) {
             ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
