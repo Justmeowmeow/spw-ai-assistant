@@ -1,5 +1,8 @@
 package com.spw.ai.assistant
 
+import java.io.IOException
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
@@ -30,10 +33,11 @@ internal object SpwMetadataBridge {
     }
 
     fun writeCover(expected: HostTrackCover, asset: CoverAsset): Result<HostMetadataWriteOutcome> = runCatching {
+        val path = localPath(expected.metadata.track)
+        if (!metadataWriteAccessAvailable(path))
+            return@runCatching HostMetadataWriteOutcome(false, "文件被占用或不可写，未写入；请释放占用后重新预览。")
         if (readCover(expected.metadata.track).getOrThrow() != expected)
             return@runCatching HostMetadataWriteOutcome(false, "音频或封面已变化，未写入。")
-        val path = localPath(expected.metadata.track)
-        require(Files.isWritable(path)) { "音频文件不可写。" }
         if (expected.hashes == listOf(asset.sha256)) return@runCatching HostMetadataWriteOutcome(true, "封面已相同，无需写入。")
         val audio = open(path)
         val tag = audioFile.getMethod(SpwHostSymbols.TAG_CREATE_METHOD).invoke(audio)
@@ -46,6 +50,8 @@ internal object SpwMetadataBridge {
         tagClass.getMethod(SpwHostSymbols.TAG_SET_METHOD, artworkClass).invoke(tag, image)
         if (readCover(expected.metadata.track).getOrThrow() != expected)
             return@runCatching HostMetadataWriteOutcome(false, "提交前音频文件已变化，未写入。")
+        if (!metadataWriteAccessAvailable(path))
+            return@runCatching HostMetadataWriteOutcome(false, "提交前文件被占用或不可写，未写入。")
         audioFile.getMethod(SpwHostSymbols.TAG_COMMIT_METHOD).invoke(audio)
         val after = readCover(expected.metadata.track).getOrThrow()
         check(after.hashes == listOf(asset.sha256) && after.metadata.fields == expected.metadata.fields) { "写后封面或文字标签核验未通过。" }
@@ -73,6 +79,8 @@ internal object SpwMetadataBridge {
     fun write(expected: HostTrackMetadata, patch: Map<MetadataField, String>): Result<HostMetadataWriteOutcome> = runCatching {
         require(patch.isNotEmpty()) { "未提供需要编辑的字段。" }
         val path = localPath(expected.track)
+        if (!metadataWriteAccessAvailable(path))
+            return@runCatching HostMetadataWriteOutcome(false, "文件被占用或不可写，未写入；请释放占用后重新预览。")
         val stamp = attributes(path)
         val audio = open(path)
         val original = audioFile.getMethod(SpwHostSymbols.TAG_GET_METHOD).invoke(audio)
@@ -90,6 +98,8 @@ internal object SpwMetadataBridge {
         }
         if (stamp != attributes(path))
             return@runCatching HostMetadataWriteOutcome(false, "提交前文件已变化，未写入；剩余文件未执行，请重新预览。")
+        if (!metadataWriteAccessAvailable(path))
+            return@runCatching HostMetadataWriteOutcome(false, "提交前文件被占用或不可写，未写入。")
         audioFile.getMethod(SpwHostSymbols.TAG_COMMIT_METHOD).invoke(audio)
         val after = read(expected.track).getOrThrow()
         check(patch.all { (field, value) -> matches(after, field, value) }) {
@@ -151,7 +161,7 @@ internal object SpwMetadataBridge {
     }
 
     private fun localPath(track: SavedPlaylistTrack): Path {
-        val raw = SpwLibraryFolderBridge.toDisplayFsPath(track.path)
+        val raw = PathRules.toDisplayFsPath(track.path)
         // CUE 分轨和网络 Vri 没有独立可写的文件标签，不能退回编辑其父文件。
         require(!raw.contains("://") && !raw.startsWith("//")) { "不支持远程或虚拟音轨的文件标签编辑。" }
         val path = Path.of(raw)
@@ -162,4 +172,14 @@ internal object SpwMetadataBridge {
     }
 
     private val SUPPORTED_FORMATS = setOf("flac", "mp3", "m4a", "mp4", "ogg")
+}
+
+/** 不写数据、不持锁；只识别调用前已存在的共享/权限拒绝，commit 失败仍可能结果未知。 */
+internal fun metadataWriteAccessAvailable(path: Path): Boolean = try {
+    FileChannel.open(path, StandardOpenOption.WRITE).use { }
+    true
+} catch (_: IOException) {
+    false
+} catch (_: SecurityException) {
+    false
 }

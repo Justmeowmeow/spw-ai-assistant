@@ -10,7 +10,7 @@ plugins {
     alias(libs.plugins.spw.workshop)
 }
 
-val pluginVersion = "1.4.0"
+val pluginVersion = "1.4.1"
 
 group = "com.spw.ai.assistant"
 version = pluginVersion
@@ -50,7 +50,7 @@ sourceSets {
 
 tasks.processResources {
     from(projectDir) {
-        include("LICENSE", "LICENSE-APACHE-2.0", "THIRD_PARTY_NOTICES.md")
+        include("LICENSE", "THIRD_PARTY_NOTICES.md")
         into("META-INF")
     }
     inputs.property("pluginVersion", pluginVersion)

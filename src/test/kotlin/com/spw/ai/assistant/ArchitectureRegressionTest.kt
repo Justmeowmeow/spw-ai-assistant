@@ -19,6 +19,68 @@ import kotlin.test.assertTrue
 
 class ArchitectureRegressionTest {
     @Test
+    fun `cancelling final streaming keeps visible body and rejects later increments`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val engine = object : ConversationEngine {
+            override fun complete(request: ConversationRequest, events: ConversationEvents): ConversationResult {
+                events.onDraft("已准备好回答。")
+                events.onActivity(ConversationActivity("已准备好回答。", isRoundText = true))
+                events.onDelta("已经显示的正文")
+                entered.countDown()
+                while (release.count > 0) try { release.await() } catch (_: InterruptedException) { }
+                events.onDelta("迟到增量")
+                return ConversationResult(ChatReply("已经显示的正文迟到增量", null), emptyList())
+            }
+        }
+        val ui = controller(TestWorkspace.directory("final-stream-cancel-"), engine)
+        try {
+            ui.sendMessage("解释一下")
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            val shown = ui.messages.last { it.role == "assistant" }
+            assertTrue(ui.isBusy)
+            assertEquals("已经显示的正文", shown.content)
+            ui.stopCurrentRequest()
+            release.countDown()
+            ui.awaitWorkerForTest()
+            val stopped = ui.messages.single { it.id == shown.id }
+            assertEquals(shown.content, stopped.content)
+            assertEquals("已准备好回答。", stopped.activities.single().text)
+            assertFalse(ui.messages.any { it.content.contains("迟到") })
+        } finally { release.countDown(); ui.dispose() }
+    }
+
+    @Test
+    fun `controller keeps unclassified tool round text out of body before classification and cancellation`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val engine = object : ConversationEngine {
+            override fun complete(request: ConversationRequest, events: ConversationEvents): ConversationResult {
+                events.onDraft("先分析曲风，再查询曲库。")
+                entered.countDown()
+                while (release.count > 0) try { release.await() } catch (_: InterruptedException) { }
+                events.onActivity(ConversationActivity("先分析曲风，再查询曲库。", isRoundText = true))
+                events.onDelta("迟到的正文")
+                return ConversationResult(ChatReply("迟到的正文", null), emptyList())
+            }
+        }
+        val ui = controller(TestWorkspace.directory("draft-process-cancel-"), engine)
+        try {
+            ui.sendMessage("推荐一些歌曲")
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            val pending = ui.messages.last { it.role == "assistant" }
+            assertEquals("", pending.content, "收到临时文字的第一帧就不能混入正文")
+            assertEquals("先分析曲风，再查询曲库。", pending.activities.single().text)
+            ui.stopCurrentRequest()
+            release.countDown()
+            ui.awaitWorkerForTest()
+            ui.awaitIoForTest()
+            assertEquals("", ui.messages.last { it.role == "assistant" }.content)
+            assertFalse(ui.messages.any { it.content.contains("迟到") })
+        } finally { release.countDown(); ui.dispose() }
+    }
+
+    @Test
     fun `process preserves text tool order final reply and original reasoning timing`() {
         var now = 1000L
         val stream = StreamingReplyBuffer(clock = { now })
@@ -121,7 +183,7 @@ class ArchitectureRegressionTest {
 
     @Test
     fun `host Result failure after effect remains unknown and cannot execute twice`() {
-        val library = LibraryService({ true }, { emptyList() })
+        val library = testLibrary({ true }, { emptyList() })
         var calls = 0
         val host = object : AuraHostActions by SpwAuraHostActions {
             override fun deleteNativePlaylist(playlistId: String): Result<String> {
@@ -145,7 +207,7 @@ class ArchitectureRegressionTest {
     fun `scan and folder results distinguish host failure from stale cache after success`() {
         var cacheFails = false
         var scanFails = false
-        val library = LibraryService({ true }, { if (cacheFails) error("fixture") else listOf(track("A")) })
+        val library = testLibrary({ true }, { if (cacheFails) error("fixture") else listOf(track("A")) })
             .apply { ensureLoaded() }
         val host = object : AuraHostActions by SpwAuraHostActions {
             override fun triggerLibraryScan(rebuild: Boolean) = if (scanFails) Result.failure(IllegalStateException("fixture")) else Result.success("已触发扫描")
@@ -178,7 +240,7 @@ class ArchitectureRegressionTest {
 
     @Test
     fun `folder query failure is not zero folders and missing playlist read cannot bypass duplicate checks`() {
-        val library = LibraryService({ true }, { listOf(track("sub/A")) }).apply { ensureLoaded() }
+        val library = testLibrary({ true }, { listOf(track("sub/A")) }).apply { ensureLoaded() }
         var created = 0
         val host = object : AuraHostActions by SpwAuraHostActions {
             override fun listHostFolders(): Result<List<HostLibraryFolder>> = Result.failure(IllegalStateException("fixture"))
@@ -332,7 +394,7 @@ class ArchitectureRegressionTest {
             }
             override fun readCurrentQueue(): HostQueueSnapshot? = null
         }
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() })
         val registry = AuraToolRegistry(library, host)
         val scoped = registry.forSnapshot(library.snapshot())
         val first = CompletableFuture.supplyAsync { registry.hostActions.clearPlaybackQueue() }
@@ -417,7 +479,7 @@ class ArchitectureRegressionTest {
     @Test
     fun `request queries and selections retain one snapshot across refresh`() {
         var tracks = listOf(track("A"), track("B"))
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { tracks }).apply { ensureLoaded() }
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { tracks }).apply { ensureLoaded() }
         val rootRegistry = AuraToolRegistry(library)
         val registry = rootRegistry.forSnapshot(library.snapshot())
         assertSame(rootRegistry.hostActions, registry.hostActions)
@@ -435,7 +497,7 @@ class ArchitectureRegressionTest {
     @Test
     fun `ambiguous current identity expires prepared mutation`() {
         var tracks = listOf(track("A"))
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { tracks }).apply { ensureLoaded() }
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { tracks }).apply { ensureLoaded() }
         val registry = AuraToolRegistry(library)
         val action = registry.executeDirect("modify_playlist", JSONObject().put("playlist_id", "fixture")
             .put("action", "remove_tracks").put("track_indices", JSONArray().put(1))).pendingAction!!
@@ -490,7 +552,7 @@ class ArchitectureRegressionTest {
     @Test
     fun `confirmation freezes tracks and arguments across refresh and ignores forged display arguments`() {
         var tracks = listOf(track("A"), track("B"))
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { tracks }).apply { ensureLoaded() }
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { tracks }).apply { ensureLoaded() }
         var actual = emptyList<String>()
         val host = object : AuraHostActions by SpwAuraHostActions {
             override fun removeTracksFromNativePlaylist(playlistId: String, tracks: List<SavedPlaylistTrack>): Result<NativePlaylistEditOutcome> {
@@ -513,7 +575,7 @@ class ArchitectureRegressionTest {
     @Test
     fun `missing or ambiguous frozen targets expire without a host mutation`() {
         var tracks = listOf(track("A"))
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { tracks }).apply { ensureLoaded() }
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { tracks }).apply { ensureLoaded() }
         val registry = AuraToolRegistry(library)
         val action = registry.executeDirect("modify_playlist", JSONObject().put("playlist_id", "fixture")
             .put("action", "remove_tracks").put("track_indices", JSONArray().put(1))).pendingAction!!
@@ -569,7 +631,7 @@ class ArchitectureRegressionTest {
 
     @Test
     fun `changed queue invalidates a clear preview and boolean confirmation cannot bypass it`() {
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() })
         var queue = listOf(SavedPlaylistTrack.fromMediaItem(track("A")))
         var calls = 0
         val host = object : AuraHostActions by SpwAuraHostActions {
@@ -717,7 +779,7 @@ class ArchitectureRegressionTest {
     }
 
     private fun controller(dir: Path, engine: ConversationEngine, fileAccess: JsonFileAccess = NioJsonFileAccess): EmbeddedUiController {
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() })
         val tools = AuraToolRegistry(library)
         val client = OpenAiClient(library, tools) { error("unused") }
         return EmbeddedUiController(library, client, LocalDataStore(dir, fileAccess), ChatGptAuthService(dir),

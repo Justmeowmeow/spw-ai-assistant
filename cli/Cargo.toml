@@ -3,7 +3,7 @@ name = "aura"
 # 私有 crate 元数据；对外版本仅由 build.gradle.kts 的 pluginVersion 生成。
 version = "0.0.0"
 edition = "2024"
-license = "GPL-3.0-only"
+license = "Apache-2.0"
 publish = false
 
 [dependencies]

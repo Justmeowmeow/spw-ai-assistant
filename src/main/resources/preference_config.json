@@ -21,9 +21,16 @@
       ]
     },
     {
-      "title": "选歌与偏好",
+      "title": "体验与个性化",
       "config": "config.json",
       "preferences": [
+        {
+          "type": "button",
+          "title": "本地记忆",
+          "summary": "查看、编辑或清空 Aura 记住的选歌与整理偏好，保存后用于之后的对话",
+          "arrow_type": "arrow",
+          "on_click": "com.spw.ai.assistant.AiAssistantPlugin.openLocalMemorySettings"
+        },
         {
           "key": "ui.show_sidebar_entry",
           "type": "switch",
@@ -66,6 +73,13 @@
           "summary": "当前版本 __PLUGIN_VERSION__ · 检查 GitHub Releases 最新版本",
           "arrow_type": "link",
           "on_click": "com.spw.ai.assistant.AiAssistantPlugin.checkForUpdates"
+        },
+        {
+          "type": "button",
+          "title": "导出日志",
+          "summary": "导出近期 Aura 运行诊断，并在文件管理器中选中日志文件，方便复制与反馈",
+          "arrow_type": "none",
+          "on_click": "com.spw.ai.assistant.AiAssistantPlugin.exportLogs"
         },
         {
           "type": "button",

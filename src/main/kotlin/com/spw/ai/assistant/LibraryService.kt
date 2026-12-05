@@ -2,14 +2,11 @@ package com.spw.ai.assistant
 
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.LyricsLine
-import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.PluginPermissionDeniedException
-import com.xuncorp.spw.workshop.api.WorkshopApi
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.CompletionException
-import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 data class TrackEntry(
@@ -42,28 +39,14 @@ data class TrackEntry(
 }
 
 class LibraryService(
-    private val permissionChecker: () -> Boolean = {
-        WorkshopApi.manager.isPermissionGranted(PluginPermission.LIBRARY_READ)
-    },
-    private val tracksLoader: () -> List<MediaItem> = {
-        WorkshopApi.library.getAllTracks()
-            .toCompletableFuture()
-            .get(30, TimeUnit.SECONDS)
-    },
-    private val currentMediaProvider: () -> MediaItem? = {
-        WorkshopApi.playback.getCurrentMediaItem()
-    },
-    private val isPlayingProvider: () -> Boolean = {
-        WorkshopApi.playback.isPlaying()
-    },
-    private val queueSnapshotProvider: () -> HostQueueSnapshot? = {
-        SpwPlaybackQueueBridge.readCurrentQueue()
-    },
-    private val behaviorSnapshotProvider: () -> HostBehaviorSnapshot? = {
-        SpwHostDataBridge.readListeningBehavior()
-    },
-    private val lyricsProvider: () -> List<LyricsLine> = { WorkshopApi.playback.getLyricsLines() },
-    private val lyricsPositionProvider: () -> Long? = { SpwPlaybackQueueBridge.readLyricsPosition() }
+    private val permissionChecker: () -> Boolean,
+    private val tracksLoader: () -> List<MediaItem>,
+    private val currentMediaProvider: () -> MediaItem?,
+    private val isPlayingProvider: () -> Boolean,
+    private val queueSnapshotProvider: () -> HostQueueSnapshot?,
+    private val behaviorSnapshotProvider: () -> HostBehaviorSnapshot?,
+    private val lyricsProvider: () -> List<LyricsLine>,
+    private val lyricsPositionProvider: () -> Long?
 ) {
     @Volatile
     private var librarySnapshot = LibrarySnapshot(emptyList())
@@ -433,7 +416,7 @@ class LibraryService(
         val indexByPath = HashMap<String, Int>(tracks.size)
         for (entry in tracks) {
             if (entry.item.id.isNotBlank()) indexById[entry.item.id] = entry.index
-            val norm = SpwHostDataBridge.normalizePathKey(entry.item.path)
+            val norm = PathRules.normalizePathKey(entry.item.path)
             if (norm.isNotBlank()) indexByPath[norm] = entry.index
         }
 
@@ -458,7 +441,7 @@ class LibraryService(
         for (pos in start until endExclusive) {
             val item = snapshot.items[pos]
             val libIdx = (if (item.id.isNotBlank()) indexById[item.id] else null)
-                ?: indexByPath[SpwHostDataBridge.normalizePathKey(item.path)]
+                ?: indexByPath[PathRules.normalizePathKey(item.path)]
             val marker = if (pos == curIdx) "▶[当前] " else "  "
             val idxTag = if (libIdx != null) "#$libIdx " else "[队列外/未索引] "
             val title = item.title.ifBlank { "未知标题" }

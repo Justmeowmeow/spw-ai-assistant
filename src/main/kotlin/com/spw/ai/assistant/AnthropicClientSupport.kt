@@ -17,7 +17,8 @@ internal data class AnthropicStreamResult(
     val content: String,
     val reasoning: String,
     val toolUses: List<AnthropicToolUse>,
-    val streamedText: Boolean
+    val streamedText: Boolean,
+    val contentBlocks: JSONArray = JSONArray()
 )
 
 /**
@@ -30,6 +31,7 @@ internal class AnthropicSseAccumulator {
     private val contentBuilder = StringBuilder()
     private val reasoningBuilder = StringBuilder()
     private val toolUsesByIndex = TreeMap<Int, ToolUseBuilder>()
+    private val blocksByIndex = TreeMap<Int, JSONObject>()
     var streamedText: Boolean = false
         private set
     var sawReasoning: Boolean = false
@@ -57,6 +59,7 @@ internal class AnthropicSseAccumulator {
             "content_block_start" -> {
                 val index = event.optInt("index", 0)
                 val block = event.optJSONObject("content_block") ?: return false
+                blocksByIndex[index] = JSONObject(block.toString())
                 when (block.optString("type", "")) {
                     "tool_use" -> {
                         val b = toolUsesByIndex.getOrPut(index) { ToolUseBuilder() }
@@ -96,6 +99,7 @@ internal class AnthropicSseAccumulator {
                 when (delta.optString("type", "")) {
                     "text_delta" -> {
                         val piece = delta.optString("text", "")
+                        blocksByIndex[index]?.let { it.put("text", it.optString("text") + piece) }
                         if (piece.isNotEmpty()) {
                             contentBuilder.append(piece)
                             streamedText = true
@@ -105,6 +109,7 @@ internal class AnthropicSseAccumulator {
 
                     "thinking_delta" -> {
                         val piece = delta.optString("thinking", "")
+                        blocksByIndex[index]?.let { it.put("thinking", it.optString("thinking") + piece) }
                         if (piece.isNotEmpty()) {
                             reasoningBuilder.append(piece)
                             if (!sawReasoning && contentBuilder.isEmpty()) {
@@ -113,6 +118,10 @@ internal class AnthropicSseAccumulator {
                             }
                             onReasoningDelta(piece)
                         }
+                    }
+
+                    "signature_delta" -> blocksByIndex[index]?.let {
+                        it.put("signature", it.optString("signature") + delta.optString("signature"))
                     }
 
                     "input_json_delta" -> {
@@ -150,7 +159,20 @@ internal class AnthropicSseAccumulator {
             content = contentBuilder.toString().trim(),
             reasoning = reasoningBuilder.toString().trim(),
             toolUses = uses,
-            streamedText = streamedText
+            streamedText = streamedText,
+            contentBlocks = JSONArray().apply {
+                blocksByIndex.forEach { (index, source) ->
+                    val block = JSONObject(source.toString())
+                    toolUsesByIndex[index]?.let { builder ->
+                        val use = uses.firstOrNull { it.id == builder.id.ifBlank { "toolu_${toolUsesByIndex.keys.indexOf(index)}" } }
+                        if (use != null) {
+                            block.put("id", use.id)
+                            block.put("input", parseToolArguments(use.inputJson) ?: JSONObject())
+                        }
+                    }
+                    put(block)
+                }
+            }
         )
     }
 }
@@ -183,7 +205,7 @@ internal class AnthropicRunner(
             extraHeaders = authHeaders(settings.apiKey)
         )
         return try {
-            val status = conn.responseCode
+            val status = transport.responseCode(conn)
             val body = transport.readResponseBody(conn, status)
             if (status !in 200..299) {
                 val errMsg = transport.extractErrorMessage(body).ifBlank { "HTTP $status" }
@@ -191,6 +213,7 @@ internal class AnthropicRunner(
             }
             parseModels(body)
         } finally {
+            transport.clearActiveConnection(conn)
             conn.disconnect()
         }
     }
@@ -219,7 +242,7 @@ internal class AnthropicRunner(
         )
         val raw = try {
             transport.writeRequestBody(conn, body)
-            val status = conn.responseCode
+            val status = transport.responseCode(conn)
             val respBody = transport.readResponseBody(conn, status)
             if (status !in 200..299) {
                 val errMsg = transport.extractErrorMessage(respBody).ifBlank { "HTTP $status" }
@@ -227,6 +250,7 @@ internal class AnthropicRunner(
             }
             respBody
         } finally {
+            transport.clearActiveConnection(conn)
             conn.disconnect()
         }
         val elapsed = System.currentTimeMillis() - startedAt
@@ -246,23 +270,24 @@ internal class AnthropicRunner(
         isCancelled: () -> Boolean,
         onProposal: (PlaylistProposal) -> Unit,
         onPendingAction: (PendingHostAction) -> Unit = {},
-        onActivity: (ConversationActivity) -> Unit = {}
+        onActivity: (ConversationActivity) -> Unit = {},
+        onDraft: (String) -> Unit = {}
     ): LoopReply {
         val workingMessages = buildAnthropicInitialMessages(historyMessages, userMessage)
         val tools = convertToolsToAnthropicFormat(toolRegistry.buildChatCompletionToolsSchema())
-        val maxRounds = 6
+        val phase = ToolPhase(transport.diagnostics)
         var anyStreamed = false
         val allReasoning = StringBuilder()
 
-        for (round in 1..maxRounds) {
+        for (round in 1..(ToolPhase.MAX_ROUNDS + 1)) {
             transport.checkCancelled(isCancelled)
-            onStatus(if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
+            onStatus(if (phase.completingPlaylist) "正在核对工具处理结果..." else if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
             val body = JSONObject()
                 .put("model", settings.model)
                 .put("max_tokens", DEFAULT_MAX_TOKENS)
-                .put("system", systemPrompt)
+                .put("system", "$systemPrompt\n\n${phase.instruction}")
                 .put("messages", JSONArray(workingMessages))
-                .put("tools", tools)
+                .put("tools", if (phase.completingPlaylist) convertToolsToAnthropicFormat(AuraToolSchemas.playlistCompletionSchema()) else tools)
                 .put("stream", true)
             applyAnthropicThinking(body, settings.effectiveReasoningEffort)
 
@@ -270,8 +295,8 @@ internal class AnthropicRunner(
             val result = postMessagesStream(
                 settings = settings,
                 body = body,
-                // text 块之后仍可跟随 tool_use；完成本轮后再决定文字归属。
-                onDelta = {},
+                // 未归类文字流入过程区，正式工具字段仍是唯一执行依据。
+                onDelta = onDraft,
                 onReasoning = { onStatus("正在深度思考...") },
                 onReasoningDelta = { piece ->
                     if (!roundReasoningStarted && allReasoning.isNotEmpty()) {
@@ -286,37 +311,26 @@ internal class AnthropicRunner(
             )
             if (result.streamedText) anyStreamed = true
 
+            if (result.content.isNotEmpty()) onActivity(ConversationActivity(result.content, isRoundText = true))
             if (result.toolUses.isEmpty()) {
-                if (result.content.isNotEmpty()) onDelta(result.content)
-                return LoopReply(
-                    text = result.content.ifEmpty { "已完成处理。" },
-                    streamed = anyStreamed,
-                    reasoning = allReasoning.toString().trim()
-                )
+                if (phase.continueAfter(round, hasToolCalls = false)) {
+                    if (result.contentBlocks.length() > 0) workingMessages.add(JSONObject().put("role", "assistant").put("content", result.contentBlocks))
+                    workingMessages.add(JSONObject().put("role", "user").put("content", PLAYLIST_COMPLETION_CONTINUE))
+                    continue
+                }
+                break
             }
 
-            val assistantBlocks = JSONArray()
-            if (result.content.isNotEmpty()) {
-                onActivity(ConversationActivity(result.content))
-                assistantBlocks.put(JSONObject().put("type", "text").put("text", result.content))
-            }
+            val assistantBlocks = result.contentBlocks
             val parsedUses = result.toolUses.map { it to parseToolArguments(it.inputJson) }
-            for ((use, args) in parsedUses) {
-                assistantBlocks.put(
-                    JSONObject()
-                        .put("type", "tool_use")
-                        .put("id", use.id)
-                        .put("name", use.name)
-                        // 无法回传损坏的 JSON；空对象仅维持协议结构，不会据此执行。
-                        .put("input", args ?: JSONObject())
-                )
-            }
             workingMessages.add(JSONObject().put("role", "assistant").put("content", assistantBlocks))
 
             val toolResultBlocks = JSONArray()
             for ((use, args) in parsedUses) {
                 transport.checkCancelled(isCancelled)
-                val toolOutput = if (args == null) INVALID_TOOL_ARGUMENTS else toolRegistry.executeTool(
+                val rejected = args == null || !phase.acceptsTool(use.name)
+                val toolOutput = phase.executeTool(
+                    registry = toolRegistry,
                     name = use.name,
                     args = args,
                     onStatus = onStatus,
@@ -329,10 +343,11 @@ internal class AnthropicRunner(
                         .put("type", "tool_result")
                         .put("tool_use_id", use.id)
                         .put("content", toolOutput)
-                        .put("is_error", args == null)
+                        .put("is_error", rejected)
                 )
             }
             workingMessages.add(JSONObject().put("role", "user").put("content", toolResultBlocks))
+            if (!phase.continueAfter(round, hasToolCalls = true)) break
         }
 
         transport.checkCancelled(isCancelled)
@@ -340,16 +355,22 @@ internal class AnthropicRunner(
         val summaryBody = JSONObject()
             .put("model", settings.model)
             .put("max_tokens", DEFAULT_MAX_TOKENS)
-            .put("system", systemPrompt)
+            .put("system", "$systemPrompt\n\n${finalReplyInstruction(phase.limitReached, phase.playlistCreated)}")
             .put("messages", JSONArray(workingMessages))
             .put("stream", true)
         applyAnthropicThinking(summaryBody, settings.effectiveReasoningEffort)
+        var finalReasoningStarted = false
         val summary = postMessagesStream(
             settings = settings,
             body = summaryBody,
             onDelta = onDelta,
             onReasoning = { onStatus("正在深度思考...") },
             onReasoningDelta = { piece ->
+                if (!finalReasoningStarted && allReasoning.isNotEmpty()) {
+                    allReasoning.append("\n\n")
+                    onReasoningDelta("\n\n")
+                }
+                finalReasoningStarted = true
                 allReasoning.append(piece)
                 onReasoningDelta(piece)
             },
@@ -357,7 +378,7 @@ internal class AnthropicRunner(
         )
         if (summary.streamedText) anyStreamed = true
         return LoopReply(
-            text = summary.content.ifEmpty { "已完成曲库检索与歌单整理。" },
+            text = summary.content.ifEmpty { if (phase.limitReached) "本次对话已达到插件的工具处理轮次上限，请查看已有操作结果和卡片。" else "模型未返回回答，请重试。" },
             streamed = anyStreamed,
             reasoning = allReasoning.toString().trim()
         )
@@ -386,25 +407,11 @@ internal class AnthropicRunner(
         try {
             transport.checkCancelled(isCancelled)
             transport.writeRequestBody(conn, body)
-            val status = conn.responseCode
+            val status = transport.responseCode(conn)
             val contentType = conn.contentType.orEmpty().lowercase()
 
             if (status !in 200..299) {
                 val errBody = transport.readResponseBody(conn, status)
-                if (status in 400..422 && body.has("thinking")) {
-                    val stripped = JSONObject(body.toString()).apply {
-                        remove("thinking")
-                        put("max_tokens", DEFAULT_MAX_TOKENS)
-                    }
-                    return postMessagesStream(
-                        settings = settings,
-                        body = stripped,
-                        onDelta = onDelta,
-                        onReasoning = onReasoning,
-                        onReasoningDelta = onReasoningDelta,
-                        isCancelled = isCancelled
-                    )
-                }
                 val errMsg = transport.extractErrorMessage(errBody).ifBlank { "HTTP $status" }
                 throw IllegalStateException("Claude 请求失败（$status）：$errMsg")
             }
@@ -493,7 +500,8 @@ internal class AnthropicRunner(
             content = text,
             reasoning = thinking,
             toolUses = toolUses,
-            streamedText = streamed
+            streamedText = streamed,
+            contentBlocks = JSONArray(contentArr.toString())
         )
     }
 

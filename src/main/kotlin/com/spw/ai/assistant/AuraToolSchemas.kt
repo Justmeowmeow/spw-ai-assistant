@@ -83,15 +83,13 @@ internal object AuraToolSchemas {
         add(
             toolDef(
                 name = "propose_playlist",
-                description = "从真实曲库生成可操作的歌单卡片，适用于推荐、整张专辑或一组歌曲。用户明确要求播放时设置 play_now=true，一次生成卡片并起播，按用户偏好自动列表循环，无需再替换队列；仅推荐/展示时不启用。仅可使用工具返回的真实曲库 #编号，不创建原生歌单。",
+                description = "从真实曲库生成可操作的歌单卡片，适用于推荐、整张专辑或一组歌曲。只生成卡片，不启动播放或修改队列，等待用户点击卡片上的播放按钮。不要再调用其他工具替用户播放这份歌单。仅可使用工具返回的真实曲库 #编号，不创建原生歌单。",
                 properties = JSONObject()
                     .put("title", prop("string", "歌单标题，简洁有氛围感"))
                     .put("description", prop("string", "一句话说明歌单主题或氛围"))
-                    .put("track_indices", intArrayProp("按播放顺序排列的真实曲库 #编号 数组，例如 [12, 45, 88]；专辑按音轨顺序"))
-                    .put("play_now", prop("boolean", "用户明确要求播放时为 true；默认 false，仅生成卡片"))
-                    .put("start_index", prop("integer", "仅 play_now=true 使用，在所选歌单中从第几首开始（0-based，默认 0）").put("minimum", 0)),
+                    .put("track_indices", intArrayProp("按播放顺序排列的真实曲库 #编号 数组，例如 [12, 45, 88]；专辑按音轨顺序")),
                 required = listOf("title", "track_indices"),
-                label = "生成歌单卡片", requiresLibrary = { true }, writesHost = { it.optBoolean("play_now", false) })
+                label = "生成歌单卡片", requiresLibrary = { true }, writesHost = { false })
         )
         add(
             toolDef(
@@ -316,6 +314,10 @@ internal object AuraToolSchemas {
             JSONObject().put("action", enumProp("封面操作", "preview", "write"))
                 .put("track_indices", intArrayProp("真实曲库编号，1–20 首").put("minItems", 1).put("maxItems", 20))
                 .put("image_source", prop("string", "查询返回的 artwork_url 或用户提供的本地图片绝对路径")), listOf("action", "track_indices", "image_source"), label = "预览或写入封面", requiresLibrary = { true }, writesHost = { it.optString("action") == "write" }))
+        add(toolDef("personal_preferences", "查看或变更用户明确保存的个人音乐偏好。list 读取；remember 添加用户明确要求记住的规则；forget 必须使用 list 返回的完整原文。变更只生成确认预览，用户确认后跨会话、跨模型预设生效。不要从移除歌曲或听歌记录自行推断永久偏好，不保存凭据。",
+            JSONObject().put("action", enumProp("操作", "list", "remember", "forget"))
+                .put("rule", prop("string", "remember/forget 必填，每次一条完整规则，最多 500 字")),
+            listOf("action"), label = "个人偏好", requiresLibrary = { false }, writesHost = { false }))
 
     }
 
@@ -330,6 +332,7 @@ internal object AuraToolSchemas {
     }
 
     fun buildChatCompletionToolsSchema(): JSONArray = JSONArray(definitions.values.map { JSONObject(it.schema.toString()) })
+    fun playlistCompletionSchema(): JSONArray = JSONArray().put(JSONObject(definitions.getValue("propose_playlist").schema.toString()))
     fun toolNames(): Set<String> = definitions.keys
     fun label(name: String): String = definitions[name]?.label ?: "调用工具"
     fun requiresLibrary(name: String, args: JSONObject = JSONObject()): Boolean =

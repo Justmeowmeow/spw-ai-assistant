@@ -47,6 +47,34 @@ data class HostPlaybackStatus(
     val queueSize: Int
 )
 
+/** 反射边界只降级访问/链接故障，不把宿主调用抛出的程序错误伪装成空数据。 */
+internal fun <T> playbackHostQuery(label: String, read: () -> T): T? = try {
+    read()
+} catch (error: ReflectiveOperationException) {
+    val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException
+    if (cause is Error && cause !is LinkageError) throw cause
+    if (cause is RuntimeException && cause !is SecurityException) throw cause
+    if (cause is InterruptedException) Thread.currentThread().interrupt()
+    AuraLog.warnOnce("playback-host:$label:${error.javaClass.name}", "$label 失败（${(cause ?: error).javaClass.simpleName}）")
+    null
+} catch (error: LinkageError) {
+    AuraLog.warnOnce("playback-host:$label:${error.javaClass.name}", "$label：宿主接口不兼容（${error.javaClass.simpleName}）")
+    null
+} catch (error: SecurityException) {
+    AuraLog.warnOnce("playback-host:$label:${error.javaClass.name}", "$label 被拒绝（${error.javaClass.simpleName}）")
+    null
+}
+
+internal fun readHostPlaybackStatus(
+    playerState: () -> String,
+    playbackSpeed: () -> Float,
+    queue: () -> HostQueueSnapshot?
+): HostPlaybackStatus? = playbackHostQuery("读取 SPW 播放状态") {
+    val currentQueue = queue() ?: throw ReflectiveOperationException("当前播放队列不可用")
+    HostPlaybackStatus(playerState(), playbackSpeed(), currentQueue.modeName, currentQueue.modeLabel,
+        currentQueue.currentIndex, currentQueue.items.size)
+}
+
 /**
  * 通过反射调用 SPW 宿主内部 PlaybackController，
  * 支持：读取播放状态与队列、播放控制（播/停/切歌/跳转/音量/倍速/循环模式）、
@@ -325,23 +353,19 @@ object SpwPlaybackQueueBridge {
     }
 
     /** 读取当前播放状态快照（播放/暂停态、倍速、循环模式、队列长度与索引）。 */
-    fun readPlaybackStatus(): HostPlaybackStatus? {
-        return runCatching {
-            val (controllerCls, instance) = resolveController()
-            val stateName = (controllerCls.getMethod("getPlayerState").invoke(instance) as? Enum<*>)?.name ?: "Unknown"
-            val speed = (controllerCls.getMethod("getPlaybackSpeed").invoke(instance) as? Float) ?: 1.0f
-            val queue = readCurrentQueue()
-            HostPlaybackStatus(
-                playerState = stateName,
-                playbackSpeed = speed,
-                modeName = queue?.modeName ?: "Circle",
-                modeLabel = queue?.modeLabel ?: "列表循环",
-                currentIndex = queue?.currentIndex ?: -1,
-                queueSize = queue?.items?.size ?: 0
-            )
-        }.onFailure { err ->
-            AuraLog.warnOnce("read-playback-status", "读取 SPW 播放状态失败", err)
-        }.getOrNull()
+    fun readPlaybackStatus(): HostPlaybackStatus? = playbackHostQuery("读取 SPW 播放控制器") {
+        val (controllerCls, instance) = resolveController()
+        readHostPlaybackStatus(
+            playerState = {
+                (controllerCls.getMethod("getPlayerState").invoke(instance) as? Enum<*>)?.name
+                    ?: throw ReflectiveOperationException("播放状态类型不匹配")
+            },
+            playbackSpeed = {
+                controllerCls.getMethod("getPlaybackSpeed").invoke(instance) as? Float
+                    ?: throw ReflectiveOperationException("播放倍速类型不匹配")
+            },
+            queue = ::readCurrentQueue
+        )
     }
 
     internal fun normalizePlaybackModeName(raw: String?): String? = when (raw?.trim()?.lowercase()) {
@@ -355,80 +379,78 @@ object SpwPlaybackQueueBridge {
     /**
      * 读取 SPW 当前活跃播放队列（随机模式下自动读取乱序播放序列）与当前曲目索引。
      */
-    fun readCurrentQueue(): HostQueueSnapshot? {
-        return runCatching {
-            val (controllerCls, instance) = resolveController()
-            val modeCls = Class.forName(SpwHostSymbols.PLAYBACK_MODE_CLASS)
-            val stateFlowCls = Class.forName(SpwHostSymbols.STATE_FLOW_CLASS)
-            val stateFlow = controllerCls.getMethod("getPlaybackQueueState").invoke(instance)
-                ?: return null
-            val queueState = stateFlowCls.getMethod("getValue").invoke(stateFlow)
-                ?: return null
+    fun readCurrentQueue(): HostQueueSnapshot? = playbackHostQuery("读取 SPW 当前播放队列") {
+        val (controllerCls, instance) = resolveController()
+        val modeCls = Class.forName(SpwHostSymbols.PLAYBACK_MODE_CLASS)
+        val stateFlowCls = Class.forName(SpwHostSymbols.STATE_FLOW_CLASS)
+        val stateFlow = controllerCls.getMethod("getPlaybackQueueState").invoke(instance)
+            ?: throw ReflectiveOperationException("队列状态流不可用")
+        val queueState = stateFlowCls.getMethod("getValue").invoke(stateFlow)
+            ?: throw ReflectiveOperationException("队列状态不可用")
 
-            val modeMethod = SpwHostSymbols.readGetter(
-                queueState.javaClass, SpwHostSymbols.PLAYBACK_QUEUE_STATE_MODE_METHOD, modeCls
-            )
-            modeMethod.isAccessible = true
-            val modeName = (modeMethod.invoke(queueState) as? Enum<*>)?.name ?: "Circle"
+        val modeMethod = SpwHostSymbols.readGetter(
+            queueState.javaClass, SpwHostSymbols.PLAYBACK_QUEUE_STATE_MODE_METHOD, modeCls
+        )
+        modeMethod.isAccessible = true
+        val modeName = (modeMethod.invoke(queueState) as? Enum<*>)?.name
+            ?: throw ReflectiveOperationException("队列模式类型不匹配")
 
-            val useShuffled = modeName == "Random"
-            val listMethodName = if (useShuffled) {
-                SpwHostSymbols.PLAYBACK_QUEUE_STATE_SHUFFLE_LIST_METHOD
+        val useShuffled = modeName == "Random"
+        val listMethodName = if (useShuffled) {
+            SpwHostSymbols.PLAYBACK_QUEUE_STATE_SHUFFLE_LIST_METHOD
+        } else {
+            SpwHostSymbols.PLAYBACK_QUEUE_STATE_NORMAL_LIST_METHOD
+        }
+        val indexMethodName = if (useShuffled) {
+            SpwHostSymbols.PLAYBACK_QUEUE_STATE_SHUFFLE_INDEX_METHOD
+        } else {
+            SpwHostSymbols.PLAYBACK_QUEUE_STATE_NORMAL_INDEX_METHOD
+        }
+
+        val rawList = queueState.javaClass.getMethod(listMethodName).invoke(queueState) as? List<*>
+            ?: throw ReflectiveOperationException("队列列表类型不匹配")
+        val rawIndex = queueState.javaClass.getMethod(indexMethodName).invoke(queueState) as? Int
+            ?: throw ReflectiveOperationException("队列索引类型不匹配")
+
+        val piscesCls = Class.forName(SpwHostSymbols.PISCES_MEDIA_ITEM_CLASS)
+        val idGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_ID_METHOD)
+        val titleGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_TITLE_METHOD)
+        val artistGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_ARTIST_METHOD)
+        val albumGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_ALBUM_METHOD)
+        val albumArtistGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_ALBUM_ARTIST_METHOD)
+        val pathGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_PATH_METHOD)
+
+        val items = ArrayList<SavedPlaylistTrack>(rawList.size)
+        for (entry in rawList) {
+            if (entry == null) throw ReflectiveOperationException("队列包含无效条目")
+            val mediaObj = if (piscesCls.isInstance(entry)) {
+                entry
             } else {
-                SpwHostSymbols.PLAYBACK_QUEUE_STATE_NORMAL_LIST_METHOD
-            }
-            val indexMethodName = if (useShuffled) {
-                SpwHostSymbols.PLAYBACK_QUEUE_STATE_SHUFFLE_INDEX_METHOD
-            } else {
-                SpwHostSymbols.PLAYBACK_QUEUE_STATE_NORMAL_INDEX_METHOD
-            }
-
-            val rawList = queueState.javaClass.getMethod(listMethodName).invoke(queueState) as? List<*>
-                ?: emptyList<Any?>()
-            val rawIndex = (queueState.javaClass.getMethod(indexMethodName).invoke(queueState) as? Int) ?: -1
-
-            val piscesCls = Class.forName(SpwHostSymbols.PISCES_MEDIA_ITEM_CLASS)
-            val idGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_ID_METHOD)
-            val titleGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_TITLE_METHOD)
-            val artistGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_ARTIST_METHOD)
-            val albumGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_ALBUM_METHOD)
-            val albumArtistGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_ALBUM_ARTIST_METHOD)
-            val pathGetter = piscesCls.getMethod(SpwHostSymbols.PISCES_ITEM_PATH_METHOD)
-
-            val items = ArrayList<SavedPlaylistTrack>(rawList.size)
-            for (entry in rawList) {
-                if (entry == null) continue
-                val mediaObj = if (piscesCls.isInstance(entry)) {
-                    entry
-                } else {
-                    val getter = SpwHostSymbols.readGetter(
-                        // SPW 1.20 的队列项为泛型包装，getter 的 JVM 返回类型擦除为 Object。
-                        entry.javaClass, SpwHostSymbols.PLAYBACK_QUEUE_ITEM_WRAPPER_GETTER, Any::class.java
-                    )
-                    getter.invoke(entry)
-                } ?: continue
-                if (!piscesCls.isInstance(mediaObj)) continue
-                items.add(
-                    SavedPlaylistTrack(
-                        id = idGetter.invoke(mediaObj) as? String ?: "",
-                        title = titleGetter.invoke(mediaObj) as? String ?: "",
-                        artist = artistGetter.invoke(mediaObj) as? String ?: "",
-                        album = albumGetter.invoke(mediaObj) as? String ?: "",
-                        albumArtist = albumArtistGetter.invoke(mediaObj) as? String ?: "",
-                        path = pathGetter.invoke(mediaObj) as? String ?: ""
-                    )
+                val getter = SpwHostSymbols.readGetter(
+                    // SPW 1.20 的队列项为泛型包装，getter 的 JVM 返回类型擦除为 Object。
+                    entry.javaClass, SpwHostSymbols.PLAYBACK_QUEUE_ITEM_WRAPPER_GETTER, Any::class.java
                 )
-            }
-
-            HostQueueSnapshot(
-                modeName = modeName,
-                modeLabel = modeDisplayName(modeName),
-                currentIndex = rawIndex,
-                items = items
+                getter.invoke(entry)
+            } ?: throw ReflectiveOperationException("队列包装条目为空")
+            if (!piscesCls.isInstance(mediaObj)) throw ReflectiveOperationException("队列条目类型不匹配")
+            items.add(
+                SavedPlaylistTrack(
+                    id = idGetter.invoke(mediaObj) as? String ?: "",
+                    title = titleGetter.invoke(mediaObj) as? String ?: "",
+                    artist = artistGetter.invoke(mediaObj) as? String ?: "",
+                    album = albumGetter.invoke(mediaObj) as? String ?: "",
+                    albumArtist = albumArtistGetter.invoke(mediaObj) as? String ?: "",
+                    path = pathGetter.invoke(mediaObj) as? String ?: ""
+                )
             )
-        }.onFailure { err ->
-            AuraLog.warnOnce("read-playback-queue", "读取 SPW 当前播放队列失败", err)
-        }.getOrNull()
+        }
+
+        HostQueueSnapshot(
+            modeName = modeName,
+            modeLabel = modeDisplayName(modeName),
+            currentIndex = rawIndex,
+            items = items
+        )
     }
 
     private fun invokeAddToPlayNext(tracks: List<SavedPlaylistTrack>, insertModeName: String) {
@@ -473,7 +495,7 @@ object SpwPlaybackQueueBridge {
     private fun resolveController(): Pair<Class<*>, Any> {
         val controllerCls = Class.forName(SpwHostSymbols.PLAYBACK_CONTROLLER_CLASS)
         val instance = controllerCls.getField("INSTANCE").get(null)
-            ?: error("无法获取 PlaybackController.INSTANCE")
+            ?: throw ReflectiveOperationException("无法获取 PlaybackController.INSTANCE")
         return controllerCls to instance
     }
 

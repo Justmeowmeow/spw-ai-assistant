@@ -273,7 +273,7 @@ class AuraMaintenanceToolsTest {
         var image = png(0x123456)
         var writtenCoverHash = ""
         var failCoverId = ""
-        val library = LibraryService({ permission }, { tracks }).apply { ensureLoaded() }
+        val library = testLibrary({ permission }, { tracks }).apply { ensureLoaded() }
         fun saved(index: Int) = SavedPlaylistTrack.fromMediaItem(tracks[index - 1])
         val host = object : AuraHostActions by SpwAuraHostActions {
             override fun readCurrentQueue() = HostQueueSnapshot("Circle", "列表循环", -1, queue)

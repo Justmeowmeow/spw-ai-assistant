@@ -11,6 +11,72 @@ import kotlin.test.assertTrue
 
 class AuraMetadataToolsTest {
     @Test
+    fun `revised subset gets a new preview and revoked original cannot write`() {
+        val f = Fixture()
+        try {
+            val original = f.registry.executeDirect("edit_track_metadata", JSONObject().put("edits", JSONArray()
+                .put(change(1, JSONObject().put("year", "2025").put("title", "First")))
+                .put(change(2, JSONObject().put("title", "Second"))))).pendingAction!!
+            val revised = f.registry.reviseMetadataAction(original.id,
+                listOf(MetadataEdit(1, mapOf(MetadataField.YEAR to "2024", MetadataField.TITLE to "Corrected"))))
+            assertTrue(revised.ok)
+            assertTrue(revised.requiresConfirmation)
+            val next = revised.pendingAction!!
+            assertTrue(next.id != original.id)
+            assertEquals(listOf(1), next.metadataPreview.map { it.index })
+            assertTrue(f.host.writes.isEmpty())
+            assertEquals(PendingHostActionStatus.CANCELLED, f.registry.confirmAction(original.id).pendingAction!!.status)
+            assertTrue(f.registry.confirmAction(next.id).ok)
+            assertTrue(f.registry.confirmAction(next.id).ok)
+            assertEquals(1, f.host.writes.size)
+            assertEquals(mapOf(MetadataField.YEAR to "2024", MetadataField.TITLE to "Corrected"), f.host.writes.single().second)
+        } finally { f.registry.close() }
+    }
+
+    @Test
+    fun `revisions cannot expand targets add fields bypass validation or use stale capabilities`() {
+        val f = Fixture()
+        try {
+            val original = f.registry.executeDirect("edit_track_metadata", edit(1, "year", "2025")).pendingAction!!
+            val invalid = listOf(emptyList(), listOf(MetadataEdit(2, mapOf(MetadataField.YEAR to "2024"))),
+                listOf(MetadataEdit(1, mapOf(MetadataField.ARTIST to "Other"))),
+                listOf(MetadataEdit(1, mapOf(MetadataField.YEAR to "invalid"))),
+                listOf(MetadataEdit(1, emptyMap())),
+                listOf(MetadataEdit(1, mapOf(MetadataField.YEAR to "2024")), MetadataEdit(1, mapOf(MetadataField.YEAR to "2023"))))
+            invalid.forEach { assertFalse(f.registry.reviseMetadataAction(original.id, it).ok) }
+            assertEquals(PendingHostActionStatus.PENDING, f.registry.actionService.find(original.id)!!.status)
+            f.host.version++
+            assertFalse(f.registry.reviseMetadataAction(original.id, listOf(MetadataEdit(1, mapOf(MetadataField.YEAR to "2024")))).ok)
+            f.registry.cancelAction(original.id)
+            assertFalse(f.registry.reviseMetadataAction(original.id, listOf(MetadataEdit(1, mapOf(MetadataField.YEAR to "2024")))).ok)
+            assertTrue(f.host.writes.isEmpty())
+        } finally { f.registry.close() }
+    }
+
+    @Test
+    fun `revised genre still uses native catalog and delayed edits keep their schedule`() {
+        TimerFixture().use { timer ->
+            val f = Fixture(timer = timer)
+            try {
+                val original = f.registry.executeDirect("timer", JSONObject().put("action", "start").put("seconds", 60)
+                    .put("tool_name", "edit_track_metadata").put("arguments", edit(1, "genre", "Jazz"))).pendingAction!!
+                assertFalse(f.registry.reviseMetadataAction(original.id,
+                    listOf(MetadataEdit(1, mapOf(MetadataField.GENRE to "Imaginary")))).ok)
+                val next = f.registry.reviseMetadataAction(original.id,
+                    listOf(MetadataEdit(1, mapOf(MetadataField.GENRE to "rock")))).pendingAction!!
+                assertEquals("Rock", next.metadataPreview.single().changes.single().after)
+                assertEquals("timer", next.toolName)
+                assertTrue(timer.scheduler.commands.isEmpty())
+                assertFalse(f.registry.confirmAction(original.id).ok)
+                assertTrue(f.registry.confirmAction(next.id).ok)
+                assertTrue(f.host.writes.isEmpty())
+                timer.fire(0)
+                assertEquals("Rock", f.host.writes.single().second[MetadataField.GENRE])
+            } finally { f.registry.close() }
+        }
+    }
+
+    @Test
     fun `native genre whitelist rejects invented names before reading files and preserves unrelated edits`() {
         val f = Fixture()
         try {
@@ -248,7 +314,7 @@ class AuraMetadataToolsTest {
     private class Fixture(count: Int = 2, timer: TimerFixture? = null) {
         var allowed = true
         var items = (1..count).map { MediaItem("Library title $it", "Artist", "Album", "Artist", "C:/fixture/$it.flac", "$it", 2000, "Pop", it, 1000, true, false) }
-        val library = LibraryService({ allowed }, { items }).apply { ensureLoaded() }
+        val library = testLibrary({ allowed }, { items }).apply { ensureLoaded() }
         val host = MetadataHost()
         val registry = if (timer == null) AuraToolRegistry(library, host) else AuraToolRegistry(library, host, timer.actions, timer.timer)
     }

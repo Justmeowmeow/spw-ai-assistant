@@ -32,7 +32,8 @@ data class PendingHostAction(
     val metadataPreview: List<MetadataTrackPreview> = emptyList(),
     val metadataResult: MetadataBatchResult? = null,
     val reviewDetails: String = "",
-    val coverPreview: String = ""
+    val coverPreview: String = "",
+    val coverPreviewReference: String = ""
 )
 
 data class DirectToolResult(

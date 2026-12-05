@@ -35,6 +35,15 @@ public class VerifyHostSymbolsTest {
                 public static String wrongField;
                 public Fixture() {}
                 private Fixture(int value) {}
+                public void seekTo(long value) {}
+                public void changeVolume(float value) {}
+                public void changeSpeed(float value) {}
+                public void removeMediaItems(Fixture[] items) {}
+                public void moveMediaItem(int from, int to) {}
+                public void playMusicAt(int index, boolean play) {}
+                public Fixture getPlayerState() { return null; }
+                public float getPlaybackSpeed() { return 1; }
+                public void navigate(Fixture route) {}
                 public String text() { return "value"; }
                 public static String staticText() { return "value"; }
                 public java.util.List<Fixture> items() { return null; }
@@ -79,7 +88,25 @@ public class VerifyHostSymbolsTest {
             var render = checks.composable("Fixture", "render", "");
             require(render != null, "Composable rejected");
             checks.callsite("Fixture", "Fixture", render);
+            checks.method("Fixture", "seekTo", "(J)V", false, false);
+            checks.method("Fixture", "changeVolume", "(F)V", false, false);
+            checks.method("Fixture", "changeSpeed", "(F)V", false, false);
+            checks.method("Fixture", "removeMediaItems", "([LFixture;)V", false, false);
+            checks.method("Fixture", "moveMediaItem", "(II)V", false, false);
+            checks.method("Fixture", "playMusicAt", "(IZ)V", false, false);
+            checks.method("Fixture", "getPlayerState", "()LFixture;", false, false);
+            checks.method("Fixture", "getPlaybackSpeed", "()F", false, false);
+            checks.method("Fixture", "navigate", "(LFixture;)V", false, false);
             require(checks.failures == 0, "Valid contracts failed");
+            failsOnce(checks, () -> checks.method("Fixture", "seekTo", "(I)V", false, false));
+            failsOnce(checks, () -> checks.method("Fixture", "changeVolume", "(D)V", false, false));
+            failsOnce(checks, () -> checks.method("Fixture", "changeSpeed", "(D)V", false, false));
+            failsOnce(checks, () -> checks.method("Fixture", "removeMediaItems", "(LFixture;)V", false, false));
+            failsOnce(checks, () -> checks.method("Fixture", "moveMediaItem", "(IJ)V", false, false));
+            failsOnce(checks, () -> checks.method("Fixture", "playMusicAt", "(II)V", false, false));
+            failsOnce(checks, () -> checks.method("Fixture", "getPlayerState", "()Ljava/lang/String;", false, false));
+            failsOnce(checks, () -> checks.method("Fixture", "getPlaybackSpeed", "()D", false, false));
+            failsOnce(checks, () -> checks.method("Fixture", "navigate", "(Ljava/lang/Object;)V", false, false));
 
             failsOnce(checks, () -> checks.field("Fixture", "singleton", "Ljava/lang/String;"));
             failsOnce(checks, () -> checks.field("Fixture", "instance", "Ljava/lang/String;"));
@@ -103,6 +130,6 @@ public class VerifyHostSymbolsTest {
                 throw new AssertionError("Missing contract key must fail");
             } catch (IllegalArgumentException expected) { /* 发布产物缺契约不可忽略。 */ }
         }
-        System.out.println("Host symbol verifier fixtures: PASS (valid contracts + 18 failure cases)");
+        System.out.println("Host symbol verifier fixtures: PASS (valid contracts + 27 failure cases)");
     }
 }

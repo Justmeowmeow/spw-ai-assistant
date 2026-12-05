@@ -337,6 +337,20 @@ public class VerifyComposeAbi {
             mapped(style, "SIDEBAR_STYLE_TEXT_STYLE_METHOD", "(Z)Landroidx/compose/ui/text/TextStyle;", false);
             mapped(style, "SIDEBAR_STYLE_INDICATOR_METHOD", "()Z", false);
 
+            group = "navigation/config";
+            String navigator = owner("NAVIGATOR_CLASS");
+            method(owner("APP_NAVIGATION_CLASS"), "getLocalNavigator", "()Landroidx/compose/runtime/ProvidableCompositionLocal;", true, false);
+            method(navigator, "getNavBackStack", "()Landroidx/navigation3/runtime/NavBackStack;", false, false);
+            for (String name : List.of("navigate", "replace")) {
+                method(navigator, name, "(" + type("SCREEN_ROUTE_CLASS") + ")V", false, false);
+            }
+            for (String name : List.of("back", "forward")) method(navigator, name, "()V", false, false);
+            method(owner("MOD_CONFIG_ROUTE_CLASS"), "<init>", "(" + string + ")V", false, false);
+            String config = owner("APP_CONFIG_CLASS");
+            method(config, "getSpwWindowStyle", "()Lcom/xuncorp/voxzen/ui/theme/SpwWindowStyle;", false, false);
+            method(config, "getLightDarkTheme", "()Lcom/xuncorp/voxzen/ui/theme/LightDarkTheme;", false, false);
+            method(config, "getWallpaperFilePath", "()" + string, false, false);
+
             group = "queue";
             String controller = owner("PLAYBACK_CONTROLLER_CLASS");
             var stateFlow = method(controller, "getPlaybackQueueState", "()" + type("STATE_FLOW_CLASS"), false, false);
@@ -358,9 +372,18 @@ public class VerifyComposeAbi {
             method(controller, "addToPlayNext", "(" + type("PLAYBACK_QUEUE_INSERT_MODE_CLASS") + "[" + item + ")V", false, false);
             method(controller, "changePlaybackMode", "(" + type("PLAYBACK_MODE_CLASS") + ")V", false, false);
             method(controller, "setPlaybackQueue", "(" + list + "I)V", false, false);
-            for (String name : List.of("prepare", "play", "pause", "next", "previous", "stop", "clearPlaybackQueue")) {
+            for (String name : List.of("prepare", "play", "pause", "playOrPause", "next", "previous", "stop", "clearPlaybackQueue")) {
                 method(controller, name, "()V", false, false);
             }
+
+            method(controller, "seekTo", "(J)V", false, false);
+            method(controller, "changeVolume", "(F)V", false, false);
+            method(controller, "changeSpeed", "(F)V", false, false);
+            method(controller, "removeMediaItems", "([" + item + ")V", false, false);
+            method(controller, "moveMediaItem", "(II)V", false, false);
+            method(controller, "playMusicAt", "(IZ)V", false, false);
+            method(controller, "getPlayerState", "()" + type("PISCES_PLAYER_STATE_CLASS"), false, false);
+            method(controller, "getPlaybackSpeed", "()F", false, false);
 
             group = "lyrics/devices/diagnostics";
             mapped(owner("PLAYBACK_MONITOR_CLASS"), "PLAYBACK_LYRICS_TIME_METHOD", "()" + type("STATE_FLOW_CLASS"), false);

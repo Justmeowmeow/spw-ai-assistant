@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -215,7 +216,7 @@ internal fun ChatGptAuthCard(
     }
 
     val pillText = when {
-        authBusy -> "授权中"
+        authBusy -> "处理中"
         signedIn -> "已连接"
         else -> "免 API Key"
     }
@@ -265,7 +266,7 @@ internal fun ChatGptAuthCard(
                 ) {
                     BasicText(
                         text = when {
-                            authBusy -> "等待浏览器完成授权"
+                            authBusy -> "正在处理 ChatGPT 账号"
                             signedIn -> authState.displayAccount()
                             else -> "Sign in with ChatGPT"
                         },
@@ -299,7 +300,7 @@ internal fun ChatGptAuthCard(
                 }
                 BasicText(
                     text = when {
-                        authBusy -> "请在已打开的浏览器中确认授权，完成后自动返回"
+                        authBusy -> "登录时请在浏览器中确认授权，完成后自动返回"
                         signedIn -> "已授权使用 ChatGPT 订阅额度（OpenAI Responses API）"
                         else -> "官方 OAuth 登录，直接使用 ChatGPT Plus / Pro 订阅额度"
                     },
@@ -327,6 +328,7 @@ internal fun ChatGptAuthCard(
                 signedIn -> {
                     GhostButton("重新授权", palette, onClick = onSignIn)
                     SoftTagButton(
+                        fontFamily = palette.fontFamily,
                         text = "退出",
                         bg = palette.errorSoft,
                         fg = palette.error,
@@ -336,6 +338,7 @@ internal fun ChatGptAuthCard(
                 }
                 else -> {
                     SoftTagButton(
+                        fontFamily = palette.fontFamily,
                         text = "使用 ChatGPT 登录",
                         bg = palette.accent,
                         fg = Color.White,
@@ -369,7 +372,7 @@ internal fun UnsavedChangesConfirmDialog(
     ) {
         Column(
             modifier = Modifier
-                .width(380.dp)
+                .widthIn(max = 380.dp).fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(palette.popupBg)
                 .border(1.dp, palette.border, RoundedCornerShape(14.dp))
@@ -391,7 +394,7 @@ internal fun UnsavedChangesConfirmDialog(
                 )
             )
             BasicText(
-                text = "当前预设存在未保存的更改，直接关闭将丢失本次编辑。",
+                text = "设置存在未保存的更改，直接关闭将丢失本次编辑。",
                 style = TextStyle(
                     fontFamily = palette.fontFamily,
                     color = palette.textSecondary,
@@ -406,6 +409,7 @@ internal fun UnsavedChangesConfirmDialog(
                 GhostButton("继续编辑", palette, onClick = onContinueEditing)
                 Spacer(Modifier.width(8.dp))
                 SoftTagButton(
+                    fontFamily = palette.fontFamily,
                     text = "放弃修改",
                     bg = palette.errorSoft,
                     fg = palette.error,
@@ -414,6 +418,7 @@ internal fun UnsavedChangesConfirmDialog(
                 )
                 Spacer(Modifier.width(8.dp))
                 SoftTagButton(
+                    fontFamily = palette.fontFamily,
                     text = "保存并关闭",
                     bg = palette.accent,
                     fg = Color.White,

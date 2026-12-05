@@ -12,16 +12,23 @@ internal data class HostActionPolicy(
     init { require(retainedActions > 0 && validityMs > 0) }
 }
 
+/** 服务内部的冻结命令；修订也只生成另一份待确认命令。 */
+internal class HostActionRevision(
+    val action: PendingHostAction,
+    val validate: () -> String?,
+    val execute: () -> DirectToolResult,
+    val reviseMetadata: ((List<MetadataEdit>) -> HostActionRevision)? = null
+)
+
 /** 提案对象仅供展示；执行权、冻结的命令和去重结果始终由服务持有。 */
 internal class HostActionService(
     private val policy: HostActionPolicy = HostActionPolicy(),
     private val clock: () -> Long = System::currentTimeMillis
 ) : AutoCloseable {
-    private class Command(val validate: () -> String?, val execute: () -> DirectToolResult)
     private class Entry(
         var action: PendingHostAction,
         val createdAt: Long,
-        var command: Command?,
+        var command: HostActionRevision?,
         var outcome: DirectToolResult? = null,
         var expiry: ScheduledFuture<*>? = null
     )
@@ -44,31 +51,68 @@ internal class HostActionService(
         action: PendingHostAction,
         validate: () -> String? = { null },
         execute: () -> DirectToolResult
-    ): PendingHostAction {
+    ): PendingHostAction = register(HostActionRevision(action, validate, execute))
+
+    fun register(command: HostActionRevision): PendingHostAction {
         val evicted = mutableListOf<PendingHostAction>()
         val registered = synchronized(stateLock) {
-            check(!closed) { "插件已停止，不能生成操作预览。" }
-            require(action.id !in entries) { "操作标识重复。" }
-            while (entries.size >= policy.retainedActions) {
-                val removable = entries.entries.firstOrNull { it.value.action.status !in setOf(PendingHostActionStatus.PENDING, PendingHostActionStatus.EXECUTING) }
-                    ?: entries.entries.firstOrNull { it.value.action.status == PendingHostActionStatus.PENDING }
-                    ?: error("待执行操作过多，请稍后再试。")
-                releaseCommand(removable.value)
-                if (removable.value.action.status == PendingHostActionStatus.PENDING) {
-                    evicted += removable.value.action.copy(status = PendingHostActionStatus.EXPIRED,
-                        resultMessage = "操作预览已被后续预览替换，请重新生成。")
-                }
-                entries.remove(removable.key)
-            }
-            action.copy(status = PendingHostActionStatus.PENDING).also {
-                val entry = Entry(it, clock(), Command(validate, execute))
-                entries[it.id] = entry
-                // 即使用户不再打开卡片，到期也释放冻结图片、快照与执行能力。
-                entry.expiry = expiryScheduler.schedule({ expire(it.id) }, policy.validityMs, TimeUnit.MILLISECONDS)
-            }
+            registerLocked(command, evicted)
         }
         evicted.forEach(::notify)
         return registered
+    }
+
+    private fun registerLocked(command: HostActionRevision, evicted: MutableList<PendingHostAction>): PendingHostAction {
+        val action = command.action
+        check(!closed) { "插件已停止，不能生成操作预览。" }
+        require(action.id !in entries) { "操作标识重复。" }
+        while (entries.size >= policy.retainedActions) {
+            val removable = entries.entries.firstOrNull { it.value.action.status !in setOf(PendingHostActionStatus.PENDING, PendingHostActionStatus.EXECUTING) }
+                ?: entries.entries.firstOrNull { it.value.action.status == PendingHostActionStatus.PENDING }
+                ?: error("待执行操作过多，请稍后再试。")
+            releaseCommand(removable.value)
+            if (removable.value.action.status == PendingHostActionStatus.PENDING) {
+                evicted += removable.value.action.copy(status = PendingHostActionStatus.EXPIRED,
+                    resultMessage = "操作预览已被后续预览替换，请重新生成。")
+            }
+            entries.remove(removable.key)
+        }
+        return action.copy(status = PendingHostActionStatus.PENDING).also {
+            val entry = Entry(it, clock(), command)
+            entries[it.id] = entry
+            // 即使用户不再打开卡片，到期也释放冻结图片、快照与执行能力。
+            entry.expiry = expiryScheduler.schedule({ expire(it.id) }, policy.validityMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    fun reviseMetadata(id: String, edits: List<MetadataEdit>): DirectToolResult = mutate {
+        expire(id)
+        val command = synchronized(stateLock) {
+            val entry = entries[id]
+            if (closed || entry?.action?.status != PendingHostActionStatus.PENDING) null else entry.command
+        } ?: return@mutate DirectToolResult(false, "原预览已执行、取消或失效，请核对当前卡片。")
+        val revise = command.reviseMetadata
+            ?: return@mutate DirectToolResult(false, "这项操作不支持修改标签预览。")
+        val invalid = command.validate()
+        if (invalid != null) return@mutate DirectToolResult(false, invalid)
+        val replacement = try {
+            revise(edits.map { it.copy(fields = it.fields.toMap()) })
+        } catch (error: InvalidToolCall) {
+            return@mutate DirectToolResult(false, error.message.orEmpty())
+        }
+        val changed = mutableListOf<PendingHostAction>()
+        val registered = synchronized(stateLock) {
+            val entry = entries[id]
+            if (closed || entry?.command !== command || entry.action.status != PendingHostActionStatus.PENDING ||
+                clock() - entry.createdAt >= policy.validityMs) return@synchronized null
+            releaseCommand(entry)
+            entry.action = entry.action.copy(status = PendingHostActionStatus.CANCELLED, resultMessage = "已由修改后的新预览替代。")
+            changed.add(entry.action)
+            registerLocked(replacement, changed)
+        }
+        changed.forEach(::notify)
+        if (registered == null) DirectToolResult(false, "原预览状态已变化，未保存修改，请核对当前卡片。")
+        else DirectToolResult(true, "修改已生成新预览，请核对后确认执行。", requiresConfirmation = true, pendingAction = registered)
     }
 
     fun find(id: String): PendingHostAction? {

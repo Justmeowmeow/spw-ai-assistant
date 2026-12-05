@@ -118,7 +118,7 @@ class ChatGptAuthServiceTest {
 
     @Test
     fun `parseModelIds supports OpenAI SIWC models slug with visibility list`() {
-        val client = OpenAiClient(LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() }))
+        val client = OpenAiClient(testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() }))
         val raw = """
             {
               "models": [

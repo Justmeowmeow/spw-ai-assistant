@@ -173,13 +173,13 @@ private data class HostSaltColors(
 private fun rememberHostSaltColors(): HostSaltColors? {
     val composer = currentComposer
     return runCatching {
-        val themeCls = Class.forName(SpwHostSymbols.SALT_THEME_CLASS)
-        val themeInstance = themeCls.getField(SpwHostSymbols.SALT_THEME_INSTANCE).get(null)
-        val colorsObj = themeCls.getMethod(SpwHostSymbols.SALT_THEME_COLORS_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
+        val themeCls = HostThemeMembers.type(SpwHostSymbols.SALT_THEME_CLASS)
+        val themeInstance = themeCls.hostThemeField(SpwHostSymbols.SALT_THEME_INSTANCE).get(null)
+        val colorsObj = themeCls.hostThemeMethod(SpwHostSymbols.SALT_THEME_COLORS_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
             .invoke(themeInstance, composer, 0) ?: return null
         val cls = colorsObj.javaClass
         fun readColor(methodName: String): Color? {
-            val raw = (cls.getMethod(methodName).invoke(colorsObj) as? Long) ?: return null
+            val raw = (cls.hostThemeMethod(methodName).invoke(colorsObj) as? Long) ?: return null
             if (raw == 0L || raw == 16L) return null
             return Color(raw.toULong())
         }
@@ -206,17 +206,17 @@ private fun rememberHostSaltColors(): HostSaltColors? {
 
 private fun readHostWindowStyleName(): String {
     return runCatching {
-        val appConfigCls = Class.forName(SpwHostSymbols.APP_CONFIG_CLASS)
-        val instance = appConfigCls.getField("INSTANCE").get(null)
-        appConfigCls.getMethod("getSpwWindowStyle").invoke(instance)?.toString().orEmpty()
+        val appConfigCls = HostThemeMembers.type(SpwHostSymbols.APP_CONFIG_CLASS)
+        val instance = appConfigCls.hostThemeField("INSTANCE").get(null)
+        appConfigCls.hostThemeMethod("getSpwWindowStyle").invoke(instance)?.toString().orEmpty()
     }.getOrDefault("None")
 }
 
 private fun hasHostCustomWallpaper(): Boolean {
     return runCatching {
-        val appConfigCls = Class.forName(SpwHostSymbols.APP_CONFIG_CLASS)
-        val instance = appConfigCls.getField("INSTANCE").get(null)
-        val path = appConfigCls.getMethod("getWallpaperFilePath").invoke(instance) as? String
+        val appConfigCls = HostThemeMembers.type(SpwHostSymbols.APP_CONFIG_CLASS)
+        val instance = appConfigCls.hostThemeField("INSTANCE").get(null)
+        val path = appConfigCls.hostThemeMethod("getWallpaperFilePath").invoke(instance) as? String
         path?.isNotBlank() == true
     }.getOrDefault(false)
 }
@@ -226,8 +226,8 @@ private fun hasHostCustomWallpaper(): Boolean {
 private fun rememberHostContentSurfaceTint(): Color? {
     val composer = currentComposer
     return runCatching {
-        val cls = Class.forName(SpwHostSymbols.MAIN_CONTENT_TINT_CLASS)
-        val raw = (cls.getMethod(SpwHostSymbols.MAIN_CONTENT_TINT_METHOD, Composer::class.java)
+        val cls = HostThemeMembers.type(SpwHostSymbols.MAIN_CONTENT_TINT_CLASS)
+        val raw = (cls.hostThemeMethod(SpwHostSymbols.MAIN_CONTENT_TINT_METHOD, Composer::class.java)
             .invoke(null, composer) as? Long) ?: return null
         if (raw == 0L || raw == 16L) return null
         Color(raw.toULong())
@@ -332,11 +332,11 @@ internal fun rememberSpwPalette(): SpwPalette {
 internal fun rememberHostFontFamily(): FontFamily? {
     val composer = currentComposer
     return runCatching {
-        val cls = Class.forName(SpwHostSymbols.SALT_THEME_CLASS)
-        val instance = cls.getField(SpwHostSymbols.SALT_THEME_INSTANCE).get(null)
-        val styles = cls.getMethod(SpwHostSymbols.SALT_THEME_TEXT_STYLES_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
+        val cls = HostThemeMembers.type(SpwHostSymbols.SALT_THEME_CLASS)
+        val instance = cls.hostThemeField(SpwHostSymbols.SALT_THEME_INSTANCE).get(null)
+        val styles = cls.hostThemeMethod(SpwHostSymbols.SALT_THEME_TEXT_STYLES_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
             .invoke(instance, composer, 0)
-        (styles.javaClass.getMethod(SpwHostSymbols.SALT_TEXT_STYLE_MAIN_METHOD).invoke(styles) as TextStyle).fontFamily
+        (styles.javaClass.hostThemeMethod(SpwHostSymbols.SALT_TEXT_STYLE_MAIN_METHOD).invoke(styles) as TextStyle).fontFamily
     }.onFailure { err ->
         AuraLog.warnOnce("host-font-family", "读取宿主正文字体失败，回退至默认字体", err)
     }.getOrNull()
@@ -344,9 +344,9 @@ internal fun rememberHostFontFamily(): FontFamily? {
 
 private fun rememberHostDarkTheme(systemDark: Boolean): Boolean {
     return runCatching {
-        val appConfigCls = Class.forName(SpwHostSymbols.APP_CONFIG_CLASS)
-        val instance = appConfigCls.getField("INSTANCE").get(null)
-        val themeEnum = appConfigCls.getMethod("getLightDarkTheme").invoke(instance)
+        val appConfigCls = HostThemeMembers.type(SpwHostSymbols.APP_CONFIG_CLASS)
+        val instance = appConfigCls.hostThemeField("INSTANCE").get(null)
+        val themeEnum = appConfigCls.hostThemeMethod("getLightDarkTheme").invoke(instance)
         when (themeEnum?.toString()) {
             "Light" -> false
             "Dark" -> true
@@ -363,8 +363,8 @@ private fun rememberHostDarkTheme(systemDark: Boolean): Boolean {
 internal fun rememberHostSidebarBgColors(palette: SpwPalette): Pair<Color, Color> {
     val local = remember {
         runCatching {
-            val cls = Class.forName(SpwHostSymbols.SIDEBAR_ITEM_LAYOUT_CLASS)
-            cls.getMethod(SpwHostSymbols.SIDEBAR_ITEM_STYLE_LOCAL_GETTER).invoke(null) as? CompositionLocal<*>
+            val cls = HostThemeMembers.type(SpwHostSymbols.SIDEBAR_ITEM_LAYOUT_CLASS)
+            cls.hostThemeMethod(SpwHostSymbols.SIDEBAR_ITEM_STYLE_LOCAL_GETTER).invoke(null) as? CompositionLocal<*>
         }.getOrNull()
     }
     val style = local?.current
@@ -374,7 +374,7 @@ internal fun rememberHostSidebarBgColors(palette: SpwPalette): Pair<Color, Color
             palette.sidebarSelectedBg to fallbackHover
         } else {
             runCatching {
-                val bgMethod = style.javaClass.getMethod(
+                val bgMethod = style.javaClass.hostThemeMethod(
                     SpwHostSymbols.SIDEBAR_STYLE_BG_METHOD,
                     Boolean::class.javaPrimitiveType,
                     Boolean::class.javaPrimitiveType
@@ -406,10 +406,10 @@ internal fun rememberHostSidebarBgColors(palette: SpwPalette): Pair<Color, Color
 internal fun rememberHostScreenHeaderMetrics(): Pair<Dp, Dp> {
     val composer = currentComposer
     return runCatching {
-        val cls = Class.forName(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_CLASS)
-        val instance = cls.getField(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_INSTANCE).get(null)
-        val titleBarHeight = (cls.getMethod(SpwHostSymbols.BASIC_SCREEN_TITLE_BAR_HEIGHT_METHOD).invoke(instance) as? Float)?.dp ?: 56.dp
-        val paddingValues = cls.getMethod(SpwHostSymbols.BASIC_SCREEN_CONTENT_PADDING_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
+        val cls = HostThemeMembers.type(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_CLASS)
+        val instance = cls.hostThemeField(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_INSTANCE).get(null)
+        val titleBarHeight = (cls.hostThemeMethod(SpwHostSymbols.BASIC_SCREEN_TITLE_BAR_HEIGHT_METHOD).invoke(instance) as? Float)?.dp ?: 56.dp
+        val paddingValues = cls.hostThemeMethod(SpwHostSymbols.BASIC_SCREEN_CONTENT_PADDING_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
             .invoke(instance, composer, 0) as? PaddingValues
         val topInset = paddingValues?.calculateTopPadding() ?: 36.dp
         topInset to titleBarHeight
@@ -432,7 +432,8 @@ internal fun CompactTextField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     palette: SpwPalette,
-    visualTransformation: VisualTransformation = VisualTransformation.None
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    singleLine: Boolean = true
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
@@ -456,7 +457,7 @@ internal fun CompactTextField(
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            singleLine = true,
+            singleLine = singleLine,
             visualTransformation = visualTransformation,
             textStyle = TextStyle(fontFamily = palette.fontFamily, color = palette.textPrimary, fontSize = 12.sp),
             cursorBrush = SolidColor(if (palette.isDark) Color.White else palette.accent),
@@ -508,6 +509,7 @@ internal fun SoftTagButton(
     bg: Color,
     fg: Color,
     borderColor: Color?,
+    fontFamily: FontFamily? = null,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -535,7 +537,7 @@ internal fun SoftTagButton(
         BasicText(
             text = text,
             style = TextStyle(
-                fontFamily = rememberHostFontFamily(),
+                fontFamily = fontFamily,
                 color = fg,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium

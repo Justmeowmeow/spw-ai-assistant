@@ -1,5 +1,6 @@
 mod bridge;
 mod mcp;
+mod skill_file;
 
 use bridge::{Cancellation, Reply};
 use clap::{Parser, Subcommand};
@@ -177,7 +178,7 @@ fn install_skill(targets: Vec<PathBuf>, cancel: &Cancellation) -> Reply<Value> {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(&path, &text)
+            skill_file::replace(&path, text.as_bytes())
         })();
         if result.is_err() {
             return Err(format!(

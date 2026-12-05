@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 class LibraryServiceTest {
     @Test
     fun `exact album query excludes similarly named albums and sorts known track numbers first`() {
-        val service = LibraryService({ true }, { listOf(
+        val service = testLibrary({ true }, { listOf(
             track("第二首", "歌手", album = " Album ").copy(number = 2),
             track("重制曲目", "歌手", album = "Album Remastered").copy(number = 1),
             track("第一首", "歌手", album = "album").copy(number = 1),
@@ -28,7 +28,7 @@ class LibraryServiceTest {
     fun `welcome metadata follows current selection without loading library and respects permission`() {
         var permitted = true
         var current: MediaItem? = track("第一首", "歌手")
-        val service = LibraryService(
+        val service = testLibrary(
             permissionChecker = { permitted }, tracksLoader = { error("欢迎页不应重新扫描曲库") },
             currentMediaProvider = { current }
         )
@@ -68,7 +68,7 @@ class LibraryServiceTest {
 
     @Test
     fun `searchTracks ranks multi-keyword full matches first`() {
-        val service = LibraryService(
+        val service = testLibrary(
             permissionChecker = { true },
             tracksLoader = {
                 listOf(
@@ -88,7 +88,7 @@ class LibraryServiceTest {
 
     @Test
     fun `ensureLoaded filters blank paths and resolves indices with deduplication`() {
-        val service = LibraryService(
+        val service = testLibrary(
             permissionChecker = { true },
             tracksLoader = {
                 listOf(
@@ -110,7 +110,7 @@ class LibraryServiceTest {
 
     @Test
     fun `buildLibrarySummary computes counts, top artists, genres, and decades`() {
-        val service = LibraryService(
+        val service = testLibrary(
             permissionChecker = { true },
             tracksLoader = {
                 listOf(
@@ -131,7 +131,7 @@ class LibraryServiceTest {
 
     @Test
     fun `ensureLoaded throws clear error when permission is missing`() {
-        val service = LibraryService(
+        val service = testLibrary(
             permissionChecker = { false },
             tracksLoader = { emptyList() }
         )

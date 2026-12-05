@@ -195,7 +195,7 @@ internal class OpenAiResponsesRunner(
                 readTimeoutMs = 30_000
             )
             try {
-                val status = conn.responseCode
+                val status = transport.responseCode(conn)
                 val body = transport.readResponseBody(conn, status)
                 if (status == 401 && attempt == 0) {
                     attempt++
@@ -207,6 +207,7 @@ internal class OpenAiResponsesRunner(
                 }
                 return parseModels(body)
             } finally {
+                transport.clearActiveConnection(conn)
                 conn.disconnect()
             }
         }
@@ -243,21 +244,22 @@ internal class OpenAiResponsesRunner(
         isCancelled: () -> Boolean,
         onProposal: (PlaylistProposal) -> Unit,
         onPendingAction: (PendingHostAction) -> Unit = {},
-        onActivity: (ConversationActivity) -> Unit = {}
+        onActivity: (ConversationActivity) -> Unit = {},
+        onDraft: (String) -> Unit = {}
     ): LoopReply {
         val tools = convertToolsToResponsesFormat(toolRegistry.buildChatCompletionToolsSchema())
-        val maxRounds = 6
+        val phase = ToolPhase(transport.diagnostics)
         var anyStreamed = false
         val allReasoning = StringBuilder()
 
-        for (round in 1..maxRounds) {
+        for (round in 1..(ToolPhase.MAX_ROUNDS + 1)) {
             transport.checkCancelled(isCancelled)
-            onStatus(if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
+            onStatus(if (phase.completingPlaylist) "正在核对工具处理结果..." else if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
             val body = JSONObject()
                 .put("model", settings.model)
-                .put("instructions", instructions)
+                .put("instructions", "$instructions\n\n${phase.instruction}")
                 .put("input", JSONArray(inputItems))
-                .put("tools", tools)
+                .put("tools", if (phase.completingPlaylist) convertToolsToResponsesFormat(AuraToolSchemas.playlistCompletionSchema()) else tools)
                 .put("store", false)
                 .put("stream", true)
             applyResponsesReasoningEffort(body, settings.effectiveReasoningEffort)
@@ -266,8 +268,8 @@ internal class OpenAiResponsesRunner(
             val result = postResponsesStream(
                 settings = settings,
                 body = body,
-                // 兼容未提供文本阶段的服务；工具轮次说明不先发布到正文。
-                onDelta = {},
+                // 未归类文字流入过程区，正式工具字段仍是唯一执行依据。
+                onDelta = onDraft,
                 onReasoning = { onStatus("正在深度思考...") },
                 onReasoningDelta = { piece ->
                     if (!roundReasoningStarted && allReasoning.isNotEmpty()) {
@@ -282,17 +284,19 @@ internal class OpenAiResponsesRunner(
             )
             if (result.streamedText) anyStreamed = true
 
+            if (result.content.isNotEmpty()) {
+                onActivity(ConversationActivity(result.content, isRoundText = true))
+            }
             if (result.functionCalls.isEmpty()) {
-                if (result.content.isNotEmpty()) onDelta(result.content)
-                return LoopReply(
-                    text = result.content.ifEmpty { "已完成处理。" },
-                    streamed = anyStreamed,
-                    reasoning = allReasoning.toString().trim()
-                )
+                if (phase.continueAfter(round, hasToolCalls = false)) {
+                    if (result.content.isNotBlank()) inputItems.add(JSONObject().put("role", "assistant").put("content", result.content))
+                    inputItems.add(JSONObject().put("role", "user").put("content", PLAYLIST_COMPLETION_CONTINUE))
+                    continue
+                }
+                break
             }
 
             if (result.content.isNotEmpty()) {
-                onActivity(ConversationActivity(result.content))
                 inputItems.add(
                     JSONObject()
                         .put("role", "assistant")
@@ -310,7 +314,8 @@ internal class OpenAiResponsesRunner(
                         .put("arguments", fc.arguments)
                 )
                 val args = parseToolArguments(fc.arguments)
-                val toolResult = if (args == null) INVALID_TOOL_ARGUMENTS else toolRegistry.executeTool(
+                val toolResult = phase.executeTool(
+                    registry = toolRegistry,
                     name = fc.name,
                     args = args,
                     onStatus = onStatus,
@@ -325,23 +330,30 @@ internal class OpenAiResponsesRunner(
                         .put("output", toolResult)
                 )
             }
+            if (!phase.continueAfter(round, hasToolCalls = true)) break
         }
 
         transport.checkCancelled(isCancelled)
         onStatus("正在整理最终回复...")
         val summaryBody = JSONObject()
             .put("model", settings.model)
-            .put("instructions", instructions)
+            .put("instructions", "$instructions\n\n${finalReplyInstruction(phase.limitReached, phase.playlistCreated)}")
             .put("input", JSONArray(inputItems))
             .put("store", false)
             .put("stream", true)
         applyResponsesReasoningEffort(summaryBody, settings.effectiveReasoningEffort)
+        var finalReasoningStarted = false
         val summary = postResponsesStream(
             settings = settings,
             body = summaryBody,
             onDelta = onDelta,
             onReasoning = { onStatus("正在深度思考...") },
             onReasoningDelta = { piece ->
+                if (!finalReasoningStarted && allReasoning.isNotEmpty()) {
+                    allReasoning.append("\n\n")
+                    onReasoningDelta("\n\n")
+                }
+                finalReasoningStarted = true
                 allReasoning.append(piece)
                 onReasoningDelta(piece)
             },
@@ -349,7 +361,7 @@ internal class OpenAiResponsesRunner(
         )
         if (summary.streamedText) anyStreamed = true
         return LoopReply(
-            text = summary.content.ifEmpty { "已完成曲库检索与歌单整理。" },
+            text = summary.content.ifEmpty { if (phase.limitReached) "本次对话已达到插件的工具处理轮次上限，请查看已有操作结果和卡片。" else "模型未返回回答，请重试。" },
             streamed = anyStreamed,
             reasoning = allReasoning.toString().trim()
         )
@@ -379,7 +391,7 @@ internal class OpenAiResponsesRunner(
             transport.setActiveConnection(conn)
             try {
                 transport.writeRequestBody(conn, body)
-                val status = conn.responseCode
+                val status = transport.responseCode(conn)
                 if (status == 401 && attempt == 0) {
                     transport.readResponseBody(conn, status)
                     attempt++
@@ -389,6 +401,7 @@ internal class OpenAiResponsesRunner(
                     val errBody = transport.readResponseBody(conn, status)
                     if (status in 400..422 && body.has("reasoning")) {
                         val stripped = JSONObject(body.toString()).apply { remove("reasoning") }
+                        transport.finishRequest(conn)
                         return postResponsesStream(
                             settings = settings,
                             body = stripped,

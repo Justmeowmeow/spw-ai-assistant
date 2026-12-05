@@ -181,7 +181,7 @@ class LocalBridgeServerTest {
                 readable = true
             )
         )
-        return LibraryService(
+        return testLibrary(
             permissionChecker = { true },
             tracksLoader = { tracks },
             currentMediaProvider = { tracks.first() },
@@ -482,7 +482,7 @@ class LocalBridgeServerTest {
         var fails = true
         var loads = 0
         var calls = 0
-        val library = LibraryService({ true }, { loads++; if (fails) error("fixture") else emptyList() })
+        val library = testLibrary({ true }, { loads++; if (fails) error("fixture") else emptyList() })
         val registry = AuraToolRegistry(library, object : AuraHostActions by SpwAuraHostActions {
             override fun triggerLibraryScan(rebuild: Boolean): Result<String> { calls++; return Result.success("done") }
         })

@@ -91,7 +91,9 @@ class ChatGptAuthService(
     }
 
     @Synchronized
-    fun signOut(resetClientRegistration: Boolean = false): ChatGptAuthState {
+    fun signOut(resetClientRegistration: Boolean = false, isCancelled: () -> Boolean = { false }): ChatGptAuthState {
+        if (isCancelled()) throw InterruptedException("账号操作已取消")
+        cancelPendingSignIn()
         val current = loadState()
         val cleared = current.copy(
             clientId = if (resetClientRegistration) "" else current.clientId,
@@ -107,7 +109,7 @@ class ChatGptAuthService(
 
     fun cancelPendingSignIn() {
         cancelled.set(true)
-        activeServerSocket.getAndSet(null)?.let { runCatching { it.close() } }
+        activeServerSocket.getAndSet(null)?.let(::closeCallbackSocket)
     }
 
     /**
@@ -116,10 +118,10 @@ class ChatGptAuthService(
      */
     fun signInInteractive(
         onStatus: (String) -> Unit = {},
-        timeoutSeconds: Long = 180L
+        timeoutSeconds: Long = 180L,
+        isCancelled: () -> Boolean = { false }
     ): ChatGptAuthState {
-        cancelPendingSignIn()
-        cancelled.set(false)
+        if (isCancelled()) throw InterruptedException("登录已取消")
 
         val current = loadState()
         val codeVerifier = generateRandomBase64Url(48)
@@ -130,7 +132,19 @@ class ChatGptAuthService(
         val serverSocket = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
         val port = serverSocket.localPort
         val redirectUri = "http://127.0.0.1:$port/callback"
-        activeServerSocket.set(serverSocket)
+        synchronized(this) {
+            if (isCancelled()) {
+                closeCallbackSocket(serverSocket)
+                throw InterruptedException("登录已取消")
+            }
+            activeServerSocket.getAndSet(serverSocket)?.let(::closeCallbackSocket)
+            cancelled.set(false)
+        }
+        fun checkCurrentAttempt() {
+            if (isCancelled() || activeServerSocket.get() !== serverSocket || Thread.currentThread().isInterrupted) {
+                throw InterruptedException("登录已取消")
+            }
+        }
 
         val authUrl = buildAuthorizeUrl(
             existingClientId = current.clientId,
@@ -142,6 +156,7 @@ class ChatGptAuthService(
         )
 
         try {
+            checkCurrentAttempt()
             onStatus("正在打开浏览器进行 ChatGPT 授权...")
             if (!openSystemBrowser(authUrl)) {
                 throw IllegalStateException("无法自动打开系统浏览器，请检查 Windows 默认浏览器设置")
@@ -151,9 +166,11 @@ class ChatGptAuthService(
             val payload = awaitLoopbackCallback(
                 serverSocket = serverSocket,
                 expectedState = expectedState,
-                timeoutMillis = timeoutSeconds * 1000L
+                timeoutMillis = timeoutSeconds * 1000L,
+                isCancelled = { isCancelled() || activeServerSocket.get() !== serverSocket }
             )
 
+            checkCurrentAttempt()
             onStatus("正在换取 ChatGPT 访问令牌...")
             val effectiveClientId = payload.clientId.ifBlank { current.clientId }
             if (effectiveClientId.isBlank() || effectiveClientId == DYNAMIC_CLIENT_ID) {
@@ -172,36 +189,49 @@ class ChatGptAuthService(
                 fallbackClientId = effectiveClientId,
                 tokenJson = tokenJson
             )
-            return saveState(updated)
+            return synchronized(this) {
+                checkCurrentAttempt()
+                saveState(updated)
+            }
         } finally {
             activeServerSocket.compareAndSet(serverSocket, null)
-            runCatching { serverSocket.close() }
+            closeCallbackSocket(serverSocket)
         }
     }
 
-    private fun awaitLoopbackCallback(
+    private fun closeCallbackSocket(socket: ServerSocket) {
+        try {
+            socket.close()
+        } catch (error: IOException) {
+            AuraLog.warn("关闭授权回调监听失败（${error.javaClass.simpleName}）")
+        }
+    }
+
+    internal fun awaitLoopbackCallback(
         serverSocket: ServerSocket,
         expectedState: String,
-        timeoutMillis: Long
+        timeoutMillis: Long,
+        isCancelled: () -> Boolean = { false }
     ): CallbackPayload {
         val deadline = System.currentTimeMillis() + timeoutMillis
         while (true) {
-            if (cancelled.get()) {
+            if (cancelled.get() || isCancelled()) {
                 throw IllegalStateException("登录已取消")
             }
-            val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1L)
+            val remaining = deadline - System.currentTimeMillis()
+            check(remaining > 0) { "等待浏览器授权超时，请重试" }
             serverSocket.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             val socket: Socket = try {
                 serverSocket.accept()
             } catch (_: SocketTimeoutException) {
                 throw IllegalStateException("等待浏览器授权超时（${timeoutMillis / 1000L} 秒），请重试")
             } catch (e: SocketException) {
-                if (cancelled.get()) throw IllegalStateException("登录已取消")
+                if (cancelled.get() || isCancelled()) throw IllegalStateException("登录已取消")
                 throw IllegalStateException("本地回调监听已中断：${e.message ?: e.javaClass.simpleName}", e)
             }
 
             socket.use { client ->
-                client.soTimeout = 10_000
+                client.soTimeout = minOf(10_000L, remaining).toInt()
                 val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
                 val requestLine = reader.readLine().orEmpty()
                 // 读完请求头，避免浏览器因连接提前关闭出现重置提示
@@ -228,15 +258,15 @@ class ChatGptAuthService(
                 val issuedClientId = extractIssuedClientId(query)
                 val grantedScope = query["scope"].orEmpty().trim()
 
+                if (returnedState != expectedState) {
+                    writeHttpResponse(client, 400, "Bad Request", buildBrowserHtml(false, "安全校验失败", "请返回原授权页面继续登录。"))
+                    continue
+                }
                 when {
                     err.isNotBlank() -> {
                         val msg = if (errDesc.isNotBlank()) "$err: $errDesc" else err
                         writeHttpResponse(client, 400, "Bad Request", buildBrowserHtml(false, "授权未完成", msg))
-                        throw IllegalStateException("ChatGPT 授权被拒绝或失败：$msg")
-                    }
-                    returnedState != expectedState -> {
-                        writeHttpResponse(client, 400, "Bad Request", buildBrowserHtml(false, "安全校验失败", "请返回 Salt Player 重新发起登录。"))
-                        throw IllegalStateException("授权回调 state 校验失败，请重试")
+                        throw IllegalStateException("ChatGPT 授权未完成，请返回授权页面检查后重试。")
                     }
                     code.isBlank() -> {
                         writeHttpResponse(client, 400, "Bad Request", buildBrowserHtml(false, "授权参数缺失", "未收到授权码，请重试。"))
@@ -268,6 +298,9 @@ class ChatGptAuthService(
             if (bodyBytes.isNotEmpty()) {
                 append("Content-Type: text/html; charset=UTF-8\r\n")
             }
+            append("Cache-Control: no-store\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n")
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
             append("Connection: close\r\n\r\n")
         }
@@ -521,7 +554,11 @@ class ChatGptAuthService(
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
     }
 
-    private fun buildBrowserHtml(success: Boolean, title: String, detail: String): String {
+    internal fun buildBrowserHtml(success: Boolean, title: String, detail: String): String {
+        fun escape(value: String) = value.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+        val safeTitle = escape(title)
+        val safeDetail = escape(detail)
         val accent = if (success) "#16A34A" else "#DC2626"
         val badge = if (success) "✓" else "!"
         return """
@@ -529,7 +566,7 @@ class ChatGptAuthService(
             <html lang="zh-CN">
             <head>
               <meta charset="utf-8" />
-              <title>$title - Aura</title>
+              <title>$safeTitle - Aura</title>
               <style>
                 body { font-family: "Microsoft YaHei UI", system-ui, sans-serif; background: #f6f7f9; color: #18181b; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
                 .card { background: #fff; border: 1px solid #e4e7ec; border-radius: 16px; padding: 32px 36px; max-width: 420px; text-align: center; box-shadow: 0 8px 28px rgba(0,0,0,0.06); }
@@ -541,15 +578,15 @@ class ChatGptAuthService(
             <body>
               <div class="card">
                 <div class="badge">$badge</div>
-                <h2>$title</h2>
-                <p>$detail</p>
+                <h2>$safeTitle</h2>
+                <p>$safeDetail</p>
               </div>
             </body>
             </html>
         """.trimIndent()
     }
 
-    private data class CallbackPayload(val code: String, val clientId: String)
+    internal data class CallbackPayload(val code: String, val clientId: String)
 
     companion object {
         const val SCHEMA_VERSION = 1

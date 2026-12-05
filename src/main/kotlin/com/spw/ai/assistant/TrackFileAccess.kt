@@ -55,7 +55,7 @@ internal object LocalTrackFiles : TrackFileAccess {
 }
 
 internal fun trackFilePath(track: SavedPlaylistTrack): Path {
-    val raw = SpwLibraryFolderBridge.toDisplayFsPath(track.path)
+    val raw = PathRules.toDisplayFsPath(track.path)
     require(!raw.contains("://") && !raw.startsWith("//") && !raw.startsWith("\\\\")) { "不支持远程或虚拟音轨。" }
     return Path.of(raw).also { require(it.isAbsolute) { "需要本地绝对路径。" } }.normalize()
 }

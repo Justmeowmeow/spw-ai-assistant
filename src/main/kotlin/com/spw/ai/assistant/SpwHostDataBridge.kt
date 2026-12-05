@@ -1,6 +1,5 @@
 package com.spw.ai.assistant
 
-import java.util.Locale
 import kotlin.coroutines.Continuation
 
 data class HostTrackBehavior(
@@ -22,7 +21,7 @@ data class HostBehaviorSnapshot(
         if (id.isNotBlank()) {
             byId[id]?.let { return it }
         }
-        val norm = SpwHostDataBridge.normalizePathKey(path)
+        val norm = PathRules.normalizePathKey(path)
         if (norm.isNotBlank()) {
             byNormalizedPath[norm]?.let { return it }
         }
@@ -129,7 +128,7 @@ object SpwHostDataBridge {
                     isFavorite = row.isFavorite
                 )
                 if (row.id.isNotBlank()) byId[row.id] = behavior
-                val norm = normalizePathKey(row.path)
+                val norm = PathRules.normalizePathKey(row.path)
                 if (norm.isNotBlank()) byPath[norm] = behavior
             }
 
@@ -365,7 +364,8 @@ object SpwHostDataBridge {
             updateMethod.invoke(repoInstance, updateObj, cont)
         }
 
-        val trackCount = getNativePlaylistTracks(id).getOrNull()?.size ?: 0
+        // 写入可能已经生效；读后核实失败交给调用方保留 UNKNOWN，不能伪造空歌单。
+        val trackCount = getNativePlaylistTracks(id).getOrThrow().size
         val createdTime = (playlistEntity.javaClass.getMethod("getCreatedTime").invoke(playlistEntity) as? Long) ?: 0L
         HostPlaylistSummary(
             id = id,
@@ -452,7 +452,7 @@ object SpwHostDataBridge {
             val id = getId.invoke(entity) as? String ?: ""
             val path = getPath.invoke(entity) as? String ?: ""
             if (id.isNotBlank()) hostById[id] = entity
-            val norm = normalizePathKey(path)
+            val norm = PathRules.normalizePathKey(path)
             if (norm.isNotBlank()) hostByPath[norm] = entity
         }
 
@@ -461,7 +461,7 @@ object SpwHostDataBridge {
         var skipped = 0
         for (item in tracks) {
             val entity = (if (item.id.isNotBlank()) hostById[item.id] else null)
-                ?: hostByPath[normalizePathKey(item.path)]
+                ?: hostByPath[PathRules.normalizePathKey(item.path)]
             if (entity == null) {
                 skipped++
                 continue
@@ -601,7 +601,4 @@ object SpwHostDataBridge {
         return runBlockingMethod.invoke(null, emptyCtx, block)
     }
 
-    internal fun normalizePathKey(path: String): String {
-        return path.trim().replace('\\', '/').lowercase(Locale.ROOT)
-    }
 }

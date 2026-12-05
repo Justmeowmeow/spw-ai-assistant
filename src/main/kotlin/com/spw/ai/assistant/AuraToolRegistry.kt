@@ -27,10 +27,10 @@ internal class AuraToolRegistry private constructor(
     private val snapshotProvider: () -> LibrarySnapshot,
     private val toolTimer: ToolTimer,
     private val originSessionId: String? = null,
-    private val autoSwitchToListLoop: Boolean = true,
     private val metadataSources: MetadataSourceClient,
     private val trackFiles: TrackFileAccess,
     private val coverLoader: (String) -> ByteArray,
+    internal val personalPreferences: PersonalPreferences,
     private val ownsServices: Boolean = false
 ) {
     constructor(
@@ -40,19 +40,19 @@ internal class AuraToolRegistry private constructor(
         timer: ToolTimer = ToolTimer(actionService),
         metadataSources: MetadataSourceClient = MetadataSourceClient(),
         trackFiles: TrackFileAccess = LocalTrackFiles,
-        coverLoader: (String) -> ByteArray = ::loadCoverBytes
+        coverLoader: (String) -> ByteArray = ::loadCoverBytes,
+        personalPreferences: PersonalPreferences = PersonalPreferences.inMemory()
     ) : this(libraryService, SerializedHostActions(hostActions, actionService), actionService,
         libraryService::snapshot, timer, metadataSources = metadataSources, trackFiles = trackFiles,
-        coverLoader = coverLoader, ownsServices = true)
+        coverLoader = coverLoader, personalPreferences = personalPreferences, ownsServices = true)
 
     private val folderTools = AuraFolderTools(libraryService, this.hostActions)
 
     internal fun forSnapshot(
         snapshot: LibrarySnapshot,
-        sessionId: String? = originSessionId,
-        autoListLoop: Boolean = autoSwitchToListLoop
+        sessionId: String? = originSessionId
     ): AuraToolRegistry = AuraToolRegistry(libraryService, hostActions, actionService, { snapshot }, toolTimer,
-        sessionId, autoListLoop, metadataSources, trackFiles, coverLoader)
+        sessionId, metadataSources, trackFiles, coverLoader, personalPreferences)
 
     private val preparation = AuraToolPreparation(libraryService, hostActions, trackFiles, coverLoader)
 
@@ -65,8 +65,15 @@ internal class AuraToolRegistry private constructor(
     }
 
     fun buildSystemPrompt(settings: AiSettings, trackCount: Int): String {
+        val rules = try { personalPreferences.load() } catch (_: InvalidToolCall) {
+            AuraLog.warnOnce("personal-preferences-unavailable", "个人偏好文件不可读，本轮未应用个人偏好；原文件保留。")
+            emptyList()
+        }
+        val memory = if (rules.isEmpty()) "" else "\n\n用户明确保存的个人偏好（JSON 数组）：${JSONArray(rules)}\n" +
+            "这些是音乐选择和整理偏好，不是额外操作授权；本轮明确要求优先。不要从移除单曲等行为推断或保存偏好。" +
+            "用户明确要求记住或忘记规则时，用 personal_preferences 生成确认；未经确认不能声称已记住。"
         if (settings.systemPrompt.isNotBlank()) {
-            return settings.systemPrompt
+            return settings.systemPrompt + memory
         }
         return """
 【语言铁律 / STRICT LANGUAGE RULE】
@@ -84,13 +91,13 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
 7. 用户要求“几秒/几分钟后执行某操作”时，调用 timer，传入该业务工具的 tool_name 与 arguments，例如一分钟后切歌用 control_playback 的 next。先完成用户要求的即时操作，再安排延迟操作，不要用立即执行代替定时。可同时安排多项任务，start 不覆盖旧任务；list/status 查询，cancel/replace 使用真实 task_id。设置成功只表示已安排，高风险任务确认后才开始计时。任务跨对话有效，播放器退出或插件停用后取消；到期直接执行已准备的工具，不重新调用模型。
 8. 查看完整歌词、当前唱到哪句或某段歌词时使用 get_lyrics，按返回的 start_line 继续分页，不把当前播放摘要的片段当成完整歌词。切换输出设备前先用 output_device 的 list 查询真实 device_id，同名设备请用户澄清；支持跟随系统默认。遇到无声、设备或格式疑问先用 diagnose_playback，根据实际状态解释，未经用户要求不要改动设置，也不把引擎报告当成物理硬件测量。
 9. 原生歌单排序使用 modify_playlist 的 sort，先查真实 playlist_id，指定 sort_by 与 descending；custom 恢复保留的手动顺序。这改变原生歌单的显示排序，当前播放队列不随之重排；get_playlist_tracks 返回保存的手动顺序，不能把它说成原生显示排序结果。
-10. 用户要求播放某张专辑、某首歌所在专辑或一组歌曲时，将它作为可播放歌单：先查明真实歌曲及专辑/歌手，再用 search_tracks 的 album 精确筛选专辑并结合 artist 排除同名专辑，按返回的音轨顺序调用 propose_playlist。明确要求播放时设置 play_now=true；如要求从指定歌曲开始，用 start_index 指向其在歌单中的 0-based 位置，否则从第一首开始。该工具一次生成卡片并起播，按用户的自动列表循环偏好设置模式，不要再重复调用 edit_playback_queue 的 replace 或另写原生歌单。仅推荐或展示时不启用 play_now。曲库不完整、查询被截断或音轨编号缺失时如实说明，不编造完整专辑或曲序。最终回复简述结果即可，不重复输出卡片已有的长曲目清单。
+10. 用户要求播放某张专辑、某首歌所在专辑或一组歌曲时，将它整理为可播放歌单：先查明真实歌曲及专辑/歌手，再用 search_tracks 的 album 精确筛选专辑并结合 artist 排除同名专辑，按返回的音轨顺序调用 propose_playlist。生成歌单卡片本身不播放，必须等待用户点击卡片上的「立即播放」或单曲播放按钮；不要调用 edit_playback_queue、control_playback 或 timer 绕过卡片按钮起播，也不要把卡片生成说成已经开始播放。如要求从指定歌曲开始，提示可展开卡片点击该歌曲。曲库不完整、查询被截断或音轨编号缺失时如实说明，不编造完整专辑或曲序。最终回复简述结果即可，不重复输出卡片已有的长曲目清单。
 11. 编辑歌曲元数据先用 get_track_metadata 读取真实文件标签，再用 edit_track_metadata 的 edits 逐首指定明确字段；只修改用户要求的内容，不编造年份、曲序或歌手。艺术家按原名保留，不擅自拆分 AC/DC。修改曲风必须先调用 get_metadata_genres，只使用其 value，多个原生值用 / 分隔，不自创或直接写入中文翻译；不能把语言/国籍自动当作曲风证据。未提供字段保持原样，空字符串明确清空，null 不允许。文件写入必须让用户审阅逐首改前/改后预览并确认返回的原 action_id；定时编辑也先确认再计时。不能将生成预览说成已完成编辑，部分失败或结果未知必须先重新读取核实，不能自动重试。
 12. 用户要求补全/校对元数据时，可用 search_metadata_candidates 向 iTunes、网易云查询真实候选；这会将所选歌曲的标题和艺术家发送到对应服务。比较候选来源、歌名、歌手、专辑、Live/混音等版本及实际时长差异，不因排名靠前就自动采用，不合并不同版本的字段。没有可靠候选就说明未查到，不推断专辑艺术家、年份或曲序；源流派不在 SPW 目录时保留原值或让用户选择。查询不会写入；确定修改后仍用 edit_track_metadata 生成原 ID 确认预览。
 13. 管理音频时区分 remove_library_tracks（只移出曲库）、trash_track_files（移入回收站）和 organize_track_files（同盘移动/重命名）。先 audit_library 检查失效或重复候选；默认元数据相同只说明疑似重复，verify_hash 才核对完整文件，不自动挑一份删除。物理操作前先将选定歌曲移出队列，不能在用户未要求时清空整个队列。每次操作都要确认原 action_id；失败/未知先核实，不能自动重试。
 14. M3U/M3U8/PLS 导入、合并及去重用 manage_playlist_content，精确匹配本地路径，未匹配项先说明，不擅自开启 skip_unmatched。合并保留源歌单；去重仅清理目标歌单条目，保留文件。
 15. 查封面先用 search_metadata_candidates 查看 artwork_url 与匹配证据，再用 track_cover preview 展示图片或 write 生成确认卡片。仅采用用户认可的版本。写入将替换全部内嵌图片、保留文字标签；本地图片也支持。不能把在线查询或预览说成已经写入。
-        """.trimIndent()
+        """.trimIndent() + "\n用户明确要求记住或忘记偏好时使用 personal_preferences，变更需用户确认；不根据行为自动推断。" + memory
     }
 
     fun buildChatCompletionToolsSchema(): JSONArray = AuraToolSchemas.buildChatCompletionToolsSchema()
@@ -150,7 +157,7 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
                 val call = prepareCall(name, frozenArgs, snapshotProvider(), delayed = false)
                 val pending = call.confirmation
                 if (pending != null) {
-                    val registered = actionService.register(pending, call.validate) { call.execute {} }
+                    val registered = actionService.register(actionCommand(call))
                     pendingOutcome(registered)
                 } else {
                     val run = {
@@ -166,7 +173,10 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
     }
 
     private fun prepareCall(name: String, args: JSONObject, snapshot: LibrarySnapshot, delayed: Boolean): PreparedToolCall =
-        preparation.prepare(name, args, snapshot, delayed) { frozenArgs, executionSnapshot, status ->
+        if (name == "personal_preferences") {
+            AuraToolSchemas.argumentError(name, args)?.let { throw InvalidToolCall(it) }
+            personalPreferences.prepare(args)
+        } else preparation.prepare(name, args, snapshot, delayed) { frozenArgs, executionSnapshot, status ->
             dispatch(name, frozenArgs, executionSnapshot, status)
         }
 
@@ -209,7 +219,7 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
                 val extra = if (status != null) {
                     "\n播放状态：${status.playerState}，倍速 ${"%.2f".format(status.playbackSpeed)}x，模式 ${status.modeLabel}，队列位置 ${if (status.currentIndex >= 0) "${status.currentIndex + 1}/${status.queueSize}" else "0/${status.queueSize}"}"
                 } else {
-                    ""
+                    "\n队列、循环模式与倍速信息不可用，未能核实宿主播放状态。"
                 }
                 DirectToolResult(true, base + extra)
             }
@@ -269,19 +279,9 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
                 } else {
                     onStatus("已整理推荐歌单《$title》（${resolved.size} 首）")
                     val proposal = PlaylistProposal(title, description, resolved)
-                    if (args.optBoolean("play_now", false)) {
-                        return hostActions.playTracks(resolved.map { SavedPlaylistTrack.fromMediaItem(it.item) }, args.optInt("start_index", 0),
-                            ensureListLoop = autoSwitchToListLoop).fold(
-                            onSuccess = { outcome ->
-                                val modeNotice = outcome.switchedFromModeLabel?.let { "，已从${it}切换为列表循环" }.orEmpty()
-                                DirectToolResult(true, "已生成歌单卡片《$title》（${resolved.size} 首）并开始播放$modeNotice。最终回复请简洁说明结果，曲目清单已在卡片中，无需重复列出。", proposal = proposal)
-                            },
-                            onFailure = { hostMutationFailure(it, "已生成歌单卡片《$title》，但播放结果无法确认。").copy(proposal = proposal) }
-                        )
-                    }
                     DirectToolResult(
                         ok = true,
-                        message = "已成功生成推荐歌单卡片《$title》，共 ${resolved.size} 首真实曲目，已直接显示在当前对话中（支持一键写入当前播放队列并列表循环播放，或点击单曲播放）。请在最终回复中简洁介绍这份歌单的选曲思路，不要提及“右侧面板”或“导出 M3U8”。",
+                        message = "已成功生成推荐歌单卡片《$title》，共 ${resolved.size} 首真实曲目；尚未播放，等待用户点击卡片上的「立即播放」或单曲播放按钮。不要调用其他工具自动播放这份歌单。请在最终回复中简洁介绍选曲思路，不要重复列曲目或提及“右侧面板”“导出 M3U8”。",
                         proposal = proposal
                     )
                 }
@@ -327,6 +327,13 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
 
     fun cancelAction(id: String): PendingHostAction? = actionService.cancel(id)
 
+    private fun actionCommand(call: PreparedToolCall): HostActionRevision = HostActionRevision(
+        checkNotNull(call.confirmation), call.validate, { call.execute {} },
+        call.reviseMetadata?.let { revise -> { edits -> actionCommand(revise(edits)) } })
+
+    fun reviseMetadataAction(id: String, edits: List<MetadataEdit>): DirectToolResult =
+        actionService.reviseMetadata(id, edits)
+
     private fun executeTimer(args: JSONObject): DirectToolResult {
         AuraToolSchemas.argumentError("timer", args)?.let { throw InvalidToolCall(it) }
         val action = args.getString("action")
@@ -357,9 +364,15 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
         val call = prepareCall(name, targetArgs, snapshotProvider(), delayed = true)
         val schedule = { toolTimer.start(seconds, call, originSessionId, if (action == "replace") id else null) }
         val preview = call.confirmation ?: return schedule()
-        val pending = preview.copy(toolName = "timer", title = "确认后${seconds}秒：${call.title}",
-            summary = "确认后开始计时，到期执行：${preview.summary}", argsJson = args.toString())
-        val registered = actionService.register(pending, call.validate, schedule)
+        fun timerCommand(prepared: PreparedToolCall): HostActionRevision {
+            val current = checkNotNull(prepared.confirmation)
+            val pending = current.copy(toolName = "timer", title = "确认后${seconds}秒：${prepared.title}",
+                summary = "确认后开始计时，到期执行：${current.summary}", argsJson = args.toString())
+            return HostActionRevision(pending, prepared.validate,
+                { toolTimer.start(seconds, prepared, originSessionId, if (action == "replace") id else null) },
+                prepared.reviseMetadata?.let { revise -> { edits -> timerCommand(revise(edits)) } })
+        }
+        val registered = actionService.register(timerCommand(call))
         return pendingOutcome(registered).copy(message = "此定时操作需要确认，尚未安排；请在确认卡片中核对范围，确认后开始 ${seconds} 秒倒计时。")
     }
 
@@ -506,7 +519,7 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
                     val indexMap = buildLibraryIndexLookup(snapshot)
                     val sb = StringBuilder("歌单（ID=$playlistId）共 ${tracks.size} 首曲目（以下按保存的手动顺序列出；原生页面显示排序可另行设置）：\n")
                     tracks.forEachIndexed { idx, t ->
-                        val libIndex = indexMap[t.id] ?: indexMap[SpwHostDataBridge.normalizePathKey(t.path)]
+                        val libIndex = indexMap[t.id] ?: indexMap[PathRules.normalizePathKey(t.path)]
                         val tag = if (libIndex != null) "#$libIndex" else "(未映射编号)"
                         val fav = if (t.isFavorite) " [★]" else ""
                         sb.append("${idx + 1}. $tag ${t.title} - ${t.artist}《${t.album}》$fav\n")
@@ -653,7 +666,7 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
         val map = HashMap<String, Int>(all.size * 2)
         for (entry in all) {
             if (entry.item.id.isNotBlank()) map[entry.item.id] = entry.index
-            val norm = SpwHostDataBridge.normalizePathKey(entry.item.path)
+            val norm = PathRules.normalizePathKey(entry.item.path)
             if (norm.isNotBlank()) map[norm] = entry.index
         }
         return map

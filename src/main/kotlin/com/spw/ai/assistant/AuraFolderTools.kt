@@ -30,7 +30,7 @@ internal class AuraFolderTools(
         val displayByKey = LinkedHashMap<String, String>()
 
         for (entry in allTracks) {
-            val dirDisplay = SpwLibraryFolderBridge.parentDirOf(entry.item.path)
+            val dirDisplay = PathRules.parentDirOf(entry.item.path)
             if (dirDisplay.isBlank()) continue
             val dirKey = dirDisplay.lowercase()
             displayByKey.putIfAbsent(dirKey, dirDisplay)
@@ -57,7 +57,7 @@ internal class AuraFolderTools(
             } else {
                 sb.append("共 ${hostFolders.size} 个：\n")
                 hostFolders.forEachIndexed { idx, f ->
-                    val key = SpwLibraryFolderBridge.normalizeMatchKey(f.displayPath)
+                    val key = PathRules.normalizeMatchKey(f.displayPath)
                     val total = recursiveCounts[key] ?: countTracksUnder(allTracks, key)
                     val activeTag = if (f.isActive) "启用" else "停用"
                     val alias = if (f.customName.isNotBlank()) "（${f.customName}）" else ""
@@ -91,7 +91,7 @@ internal class AuraFolderTools(
             .take(80)
 
         val header = if (resolvedParent != null) {
-            val displayParent = displayByKey[resolvedParent] ?: SpwLibraryFolderBridge.toDisplayFsPath(parentFilterRaw)
+            val displayParent = displayByKey[resolvedParent] ?: PathRules.toDisplayFsPath(parentFilterRaw)
             "【$displayParent 下的子文件夹】（深度 ≤ $maxDepth，共 ${candidateDirs.size} 个）：\n"
         } else {
             "【曲库实际目录分布】（按曲目数前 ${candidateDirs.size} 个）：\n"
@@ -123,10 +123,10 @@ internal class AuraFolderTools(
         val allTracks = libraryService.ensureLoaded()
         val dirDisplayMap = buildDirDisplayMap(allTracks)
         val targetKey = resolveFolderKey(rawFolder, dirDisplayMap)
-        val targetDisplay = dirDisplayMap[targetKey] ?: SpwLibraryFolderBridge.toDisplayFsPath(rawFolder)
+        val targetDisplay = dirDisplayMap[targetKey] ?: PathRules.toDisplayFsPath(rawFolder)
 
         val matched = allTracks.filter { entry ->
-            val dirKey = SpwLibraryFolderBridge.parentDirOf(entry.item.path).lowercase()
+            val dirKey = PathRules.parentDirOf(entry.item.path).lowercase()
             if (recursive) {
                 dirKey == targetKey || dirKey.startsWith("$targetKey/")
             } else {
@@ -147,7 +147,7 @@ internal class AuraFolderTools(
         matched.take(limit).forEach { entry ->
             val t = entry.item
             val fav = if (t.isFavorite) " [★]" else ""
-            val subDir = SpwLibraryFolderBridge.parentDirOf(t.path)
+            val subDir = PathRules.parentDirOf(t.path)
                 .removePrefix(targetDisplay)
                 .trimStart('/')
             val subNote = if (subDir.isNotBlank()) " [$subDir]" else ""
@@ -171,11 +171,11 @@ internal class AuraFolderTools(
         val allTracks = libraryService.ensureLoaded()
         val dirDisplayMap = buildDirDisplayMap(allTracks)
         val parentKey = resolveFolderKey(rawParent, dirDisplayMap)
-        val parentDisplay = dirDisplayMap[parentKey] ?: SpwLibraryFolderBridge.toDisplayFsPath(rawParent)
+        val parentDisplay = dirDisplayMap[parentKey] ?: PathRules.toDisplayFsPath(rawParent)
 
         val grouped = LinkedHashMap<String, MutableList<SavedPlaylistTrack>>()
         for (entry in allTracks) {
-            val dirDisplay = SpwLibraryFolderBridge.parentDirOf(entry.item.path)
+            val dirDisplay = PathRules.parentDirOf(entry.item.path)
             val dirKey = dirDisplay.lowercase()
             if (!dirKey.startsWith("$parentKey/")) continue
             val relDisplay = dirDisplay.substring(parentKey.length + 1)
@@ -350,7 +350,7 @@ internal class AuraFolderTools(
     private fun buildDirDisplayMap(allTracks: List<TrackEntry>): Map<String, String> {
         val map = LinkedHashMap<String, String>()
         for (entry in allTracks) {
-            var cur = SpwLibraryFolderBridge.parentDirOf(entry.item.path)
+            var cur = PathRules.parentDirOf(entry.item.path)
             while (cur.isNotBlank()) {
                 val key = cur.lowercase()
                 map.putIfAbsent(key, cur)
@@ -363,7 +363,7 @@ internal class AuraFolderTools(
     }
 
     private fun resolveFolderKey(rawInput: String, dirDisplayMap: Map<String, String>): String {
-        val norm = SpwLibraryFolderBridge.normalizeMatchKey(rawInput)
+        val norm = PathRules.normalizeMatchKey(rawInput)
         if (norm in dirDisplayMap) return norm
         // 支持用户只传目录名或后半段路径（例如 "周杰伦" 或 "华语/周杰伦"）
         val suffixMatch = dirDisplayMap.keys.firstOrNull { key ->
@@ -374,7 +374,7 @@ internal class AuraFolderTools(
 
     private fun countTracksUnder(allTracks: List<TrackEntry>, folderKey: String): Int {
         return allTracks.count { entry ->
-            val dirKey = SpwLibraryFolderBridge.parentDirOf(entry.item.path).lowercase()
+            val dirKey = PathRules.parentDirOf(entry.item.path).lowercase()
             dirKey == folderKey || dirKey.startsWith("$folderKey/")
         }
     }

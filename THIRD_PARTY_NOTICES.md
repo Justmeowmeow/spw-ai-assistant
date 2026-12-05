@@ -1,29 +1,22 @@
 # 版权与第三方声明
 
-本次含元数据在线查询的 Aura 组合版本按 **GPL-3.0-only** 分发，全文见 `LICENSE`。原 Aura 代码已有的 Apache-2.0 授权与声明保留，原许可全文见 `LICENSE-APACHE-2.0`；没有将其历史版本的授权改写为 GPL，也没有将下述上游代码声明为 Apache-2.0。
+当前源码及由其构建的 Aura 插件、CLI/MCP 按 **Apache-2.0** 分发，许可全文见 `LICENSE`。第三方组件保留各自版权与许可。
 
-## SPW-Tag-Workbench
+## 在线元数据查询
 
-- 项目：https://github.com/univers629/SPW-Tag-Workbench
-- 固定参考提交：`afde95fd7cd136a6fc9ddb1216645ab4c4c0c2d2`
-- 上游版权：`Copyright 2026 salt-workshop contributors`
-- 许可证：`GPL-3.0-only`，随附全文 `LICENSE`。
-- 改编来源：`backend/source/ItunesSource.kt`、`backend/source/NeteaseSource.kt`（完整上游路径为 `src/main/kotlin/io/github/univers629/spwtagworkbench/` 下）。
-- 对应文件：`src/main/kotlin/com/spw/ai/assistant/MetadataSourceClient.kt`。
-- 修改日期：2026-12-04。保留搜索端点、字段映射和 iTunes 日期解析思路；改为可注入的同步 JDK 网络请求，只读取候选元数据，保留全部艺术家，增加 SPW 原生流派验证、来源与匹配差异、限时/限量响应和逐源错误报告。不推断专辑艺术家；本轮补充 iTunes artworkUrl100 高分辨率 URL 与网易云 album.picUrl 的候选输出，封面下载、预览及写入在 Aura 自有领域边界实现。未移植上游歌词、QRC/KRC、响度计算、写入器或原生二进制。
+`OnlineMetadataSearch.kt` 于 2026-12-05 依据 Aura 工具契约、Apple iTunes Search API 文档，以及网易云自有服务的公开请求/响应重新实现。旧的 `MetadataSourceClient.kt` 改编实现已从当前源码移除，新实现不复制其函数体或上游实现。
 
-上游源文件的 SPDX 版权及许可标识保留在改编文件开头。没有打包整个上游插件或其依赖，因此上游的 libebur128、LDDC 签名及歌词解密代码不属于本次分发内容。
+- iTunes 接口资料：https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/
+- 网易云请求目标：https://music.163.com/api/cloudsearch/pc
+- 查询仅返回候选元数据，不自动采用、不写文件；音乐服务内容、图片、商标和音频的使用权不因本项目代码许可而改变。
+- 此次调整适用于当前替代实现。历史提交、旧发布及其原第三方声明不作改写，不能将旧插件或旧源码包作为本次替代实现分发。
 
 ## 原有依赖
 
-- `org.json:json:20250107`：沿用既有依赖并随插件打包；保留其 JAR 中的原始声明。
-- SPW Workshop API、Kotlin、Compose、Skia 与宿主 JAudioTagger：仍复用宿主运行时，没有在本次新增或重复打包。
-
-## 分发与对应源码
-
-`.spmod` 的类资源目录 `META-INF/` 随附本声明及两份许可全文。向他人分发此候选二进制时，请同时提供本版本的完整对应源码包（含 Gradle 构建配置、Wrapper、脚本及本文），不能用较早版本或仅上游项目的源码替代。源码包不包含凭据、用户曲库、宿主商业发行包或构建缓存。构建方法和宿主运行时要求见 `README.md`。
-
-原有第三方许可与版权声明继续适用；本声明不授予音乐服务内容、商标或音乐文件的额外权利。
+- `org.json:json:20250107`：沿用既有依赖并随插件打包，保留其 JAR 中的原始声明。
+- SPW Workshop API、Kotlin、Compose、Skia 与宿主 JAudioTagger：复用宿主运行时，不在插件中重复打包。
+- `.spmod` 的 `META-INF/` 随附本声明及 Apache-2.0 许可全文；对应版本源码继续随发布提供。
+- Rust/GNU 运行库的许可与例外原文仍随 CLI 分发，不因 Aura 自身许可调整而删除。
 
 ## Rust CLI / MCP 依赖许可
 

@@ -8,8 +8,12 @@ internal class PreparedToolCall(
     val writesHost: Boolean,
     val confirmation: PendingHostAction?,
     val validate: () -> String?,
+    val reviseMetadata: ((List<MetadataEdit>) -> PreparedToolCall)?,
     val execute: ((String) -> Unit) -> DirectToolResult
-)
+) {
+    constructor(title: String, writesHost: Boolean, confirmation: PendingHostAction?, validate: () -> String?,
+                execute: ((String) -> Unit) -> DirectToolResult) : this(title, writesHost, confirmation, validate, null, execute)
+}
 
 internal class InvalidToolCall(message: String) : IllegalArgumentException(message)
 
@@ -62,17 +66,12 @@ internal class AuraToolPreparation(
             snapshot.select(values)
         } else TrackSelection(emptyList())
         if (metadataEdits != null) {
-            val fileCounts = snapshot.tracks.groupingBy { SpwLibraryFolderBridge.normalizeMatchKey(it.item.path) }.eachCount()
-            if (selected.tracks.any { fileCounts[SpwLibraryFolderBridge.normalizeMatchKey(it.path)] != 1 })
+            val fileCounts = snapshot.tracks.groupingBy { PathRules.normalizeMatchKey(it.item.path) }.eachCount()
+            if (selected.tracks.any { fileCounts[PathRules.normalizeMatchKey(it.path)] != 1 })
                 fail("多条曲目指向同一个音频文件，请先核实 CUE 或重复入库，不能按独立音轨写入。")
         }
         fun need(field: String) { if (!args.has(field) || args.isNull(field)) fail("缺少必填参数 $field。") }
         when (name) {
-            "propose_playlist" -> {
-                if (args.has("start_index") && !args.optBoolean("play_now", false)) fail("start_index 仅在 play_now=true 时使用。")
-                if (args.has("start_index") && args.getLong("start_index") !in 0 until selected.tracks.size.toLong())
-                    fail("start_index 超出所选歌曲范围。")
-            }
             "control_playback" -> when (action) {
                 "seek" -> need("position_ms")
                 "volume" -> need("volume")
@@ -156,26 +155,26 @@ internal class AuraToolPreparation(
         }
         if (delayed && name == "remove_library_folder") {
             val folders = host.listHostFolders().getOrElse { fail("无法核实曲库目录，未安排任务。") }
-            val key = SpwLibraryFolderBridge.normalizeMatchKey(args.getString("folder_path"))
+            val key = PathRules.normalizeMatchKey(args.getString("folder_path"))
             val folder = folders.singleOrNull {
-                SpwLibraryFolderBridge.normalizeMatchKey(it.displayPath) == key ||
-                    SpwLibraryFolderBridge.normalizeMatchKey(it.vri) == key
+                PathRules.normalizeMatchKey(it.displayPath) == key ||
+                    PathRules.normalizeMatchKey(it.vri) == key
             } ?: fail("找不到唯一匹配的已配置曲库目录。")
             checks.add { if (host.listHostFolders().getOrThrow().none { it.vri == folder.vri &&
-                SpwLibraryFolderBridge.normalizeMatchKey(it.displayPath) == key }) "曲库目录目标已变化，任务已失效。" else null }
+                PathRules.normalizeMatchKey(it.displayPath) == key }) "曲库目录目标已变化，任务已失效。" else null }
         }
 
         var boundSelection = selected
         if (name == "create_playlists_by_subfolders") {
-            val raw = SpwLibraryFolderBridge.normalizeMatchKey(args.getString("parent_folder"))
-            val dirs = snapshot.tracks.map { SpwLibraryFolderBridge.parentDirOf(it.item.path) }
+            val raw = PathRules.normalizeMatchKey(args.getString("parent_folder"))
+            val dirs = snapshot.tracks.map { PathRules.parentDirOf(it.item.path) }
             val parents = dirs.flatMap { dir -> generateSequence(dir) { it.substringBeforeLast('/', "").takeIf { p -> p.length > 2 } }.toList() }
                 .distinctBy { it.lowercase() }.filter { it.lowercase() == raw || it.lowercase().endsWith("/$raw") }
             val parent = parents.singleOrNull() ?: fail("父目录不存在或名称不唯一，请提供完整路径。")
             args.put("parent_folder", parent)
             val recursive = args.optBoolean("recursive_per_subfolder", true)
             boundSelection = snapshot.select(snapshot.tracks.filter {
-                val dir = SpwLibraryFolderBridge.parentDirOf(it.item.path)
+                val dir = PathRules.parentDirOf(it.item.path)
                 dir.startsWith("$parent/", ignoreCase = true) &&
                     (recursive || !dir.substring(parent.length + 1).contains('/'))
             }.map { it.index })
@@ -220,7 +219,15 @@ internal class AuraToolPreparation(
                 library.snapshot()
             }
             metadataPlan?.execute(library, status) ?: dispatch(args, executionSnapshot, status)
-        })
+        }, reviseMetadata = metadataEdits?.let { original -> { requested ->
+            val allowed = original.associate { it.index to it.fields.keys }
+            if (requested.any { edit -> allowed[edit.index]?.containsAll(edit.fields.keys) != true })
+                fail("只能修改本次预览已有歌曲和字段；新增修改请重新生成预览。")
+            val revised = JSONObject().put("edits", org.json.JSONArray(requested.map { edit ->
+                JSONObject().put("track_index", edit.index).put("fields", JSONObject(edit.fields.mapKeys { it.key.key }))
+            }))
+            prepare(name, revised, snapshot, delayed, dispatch)
+        } })
     }
 
     private fun fail(message: String): Nothing = throw InvalidToolCall(message)

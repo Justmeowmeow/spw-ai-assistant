@@ -95,6 +95,8 @@ fun EmbeddedAiScreen(
     val hostNavigator = rememberHostNavigator()
     val (hostTopInset, hostTitleBarHeight) = rememberHostScreenHeaderMetrics()
     var inputText by remember { mutableStateOf("") }
+    var quoteDrafts by remember(controller.activeSessionId) { mutableStateOf(emptyList<ChatQuoteDraft>()) }
+    var nextQuoteId by remember { mutableStateOf(1L) }
     var inputFocused by remember { mutableStateOf(false) }
     val inputFocusRequester = remember { FocusRequester() }
     var inputComposing by remember { mutableStateOf(false) }
@@ -112,7 +114,7 @@ fun EmbeddedAiScreen(
     var slashDismissedForInput by remember { mutableStateOf<String?>(null) }
     var slashSelectedIndex by remember { mutableStateOf(0) }
 
-    val slashAutoOpen = AuraSlashCommands.isSlashTrigger(inputText) &&
+    val slashAutoOpen = quoteDrafts.isEmpty() && AuraSlashCommands.isSlashTrigger(inputText) &&
         slashDismissedForInput != inputText
     val showSlashPalette = slashAutoOpen || slashManualOpen
     val filteredSlashCommands = remember(inputText, slashManualOpen) {
@@ -160,7 +162,9 @@ fun EmbeddedAiScreen(
         when (cmd.kind) {
             SlashCommandKind.SEND_PROMPT -> {
                 inputText = ""
-                controller.sendMessage(cmd.promptTemplate)
+                val prompt = composeQuotedPrompt(cmd.promptTemplate, quoteDrafts)
+                quoteDrafts = emptyList()
+                controller.sendMessage(prompt)
             }
 
             SlashCommandKind.FILL_TEMPLATE -> {
@@ -169,6 +173,7 @@ fun EmbeddedAiScreen(
 
             SlashCommandKind.ACTION_NEW_SESSION -> {
                 inputText = ""
+                quoteDrafts = emptyList()
                 controller.startNewSession()
             }
         }
@@ -401,13 +406,22 @@ fun EmbeddedAiScreen(
                                                 onRegenerate = { controller.regenerateLastReply() },
                                                 onEditAndResend = { newText -> controller.editAndResendMessage(msg.id, newText) },
                                                 onDelete = { controller.deleteMessage(msg.id) },
+                                                onQuote = { selected, comment ->
+                                                    quoteDrafts = quoteDrafts + ChatQuoteDraft(nextQuoteId++, msg.id,
+                                                        if (msg.role == "assistant") "Aura" else msg.sender, selected, comment)
+                                                    dismissAllPopups()
+                                                },
+                                                quoteNumbers = quoteDrafts.mapIndexedNotNull { index, quote ->
+                                                    (index + 1).takeIf { quote.messageId == msg.id }
+                                                },
                                                 onPlayPlaylist = { card, idx -> controller.playPlaylistCard(card, idx) },
                                                 onAppendPlaylist = { card -> controller.appendPlaylistCardToQueue(card) },
                                                 onSaveNativePlaylist = { card -> controller.savePlaylistCardToSpw(card) },
                                                 onPlayTrackNext = { track -> controller.playTrackNext(track) },
                                                 onRemoveTrack = { msgId, idx -> controller.removeTrackFromPlaylistCard(msgId, idx) },
                                                 onConfirmPendingAction = { msgId, actId -> controller.confirmPendingAction(msgId, actId) },
-                                                onCancelPendingAction = { msgId, actId -> controller.cancelPendingAction(msgId, actId) }
+                                                onCancelPendingAction = { msgId, actId -> controller.cancelPendingAction(msgId, actId) },
+                                                onReviseMetadataAction = controller::reviseMetadataAction
                                             )
                                         }
                                     }
@@ -516,7 +530,13 @@ fun EmbeddedAiScreen(
                         onCompositionChange = { inputComposing = it },
                         onModelBounds = { modelAnchor = it },
                         onEffortBounds = { effortAnchor = it },
-                        onSlashBounds = { slashAnchor = it }
+                        onSlashBounds = { slashAnchor = it },
+                        quotes = quoteDrafts,
+                        onRemoveQuote = { id -> quoteDrafts = quoteDrafts.filterNot { it.id == id } },
+                        onQuoteCommentChange = { id, comment ->
+                            quoteDrafts = quoteDrafts.map { if (it.id == id) it.copy(comment = comment) else it }
+                        },
+                        onQuotesSubmitted = { quoteDrafts = emptyList() }
                     )
                 }
 
@@ -598,7 +618,7 @@ fun EmbeddedAiScreen(
  */
 @OptIn(InternalComposeApi::class)
 @Composable
-private fun CompatLazyColumn(
+internal fun CompatLazyColumn(
     modifier: Modifier = Modifier,
     state: LazyListState = rememberLazyListState(),
     contentPadding: PaddingValues = PaddingValues(0.dp),

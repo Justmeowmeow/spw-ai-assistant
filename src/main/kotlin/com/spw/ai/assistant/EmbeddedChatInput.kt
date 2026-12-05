@@ -83,8 +83,25 @@ internal fun ChatInputArea(
     onCompositionChange: (Boolean) -> Unit,
     onModelBounds: (Rect) -> Unit,
     onEffortBounds: (Rect) -> Unit,
-    onSlashBounds: (Rect) -> Unit
+    onSlashBounds: (Rect) -> Unit,
+    quotes: List<ChatQuoteDraft> = emptyList(),
+    onRemoveQuote: (Long) -> Unit = {},
+    onQuoteCommentChange: (Long, String) -> Unit = { _, _ -> },
+    onQuotesSubmitted: () -> Unit = {}
 ) {
+    fun submitInput() {
+        if (inputText.isBlank() && quotes.isEmpty()) return
+        val exactSlash = if (quotes.isEmpty()) AuraSlashCommands.findExactMatch(inputText) else null
+        if (exactSlash != null) {
+            onExecuteSlashCommand(exactSlash)
+        } else {
+            val toSend = composeQuotedPrompt(inputText, quotes)
+            onInputChange("")
+            onQuotesSubmitted()
+            onDismissAllPopups()
+            controller.sendMessage(toSend)
+        }
+    }
     var editorValue by remember { mutableStateOf(TextFieldValue(inputText)) }
     LaunchedEffect(inputText) {
         if (editorValue.text != inputText) editorValue = TextFieldValue(inputText, TextRange(inputText.length))
@@ -124,6 +141,7 @@ internal fun ChatInputArea(
                 .border(1.dp, inputBorderColor, RoundedCornerShape(16.dp))
                 .padding(start = 14.dp, end = 10.dp, top = 11.dp, bottom = 8.dp)
         ) {
+            if (quotes.isNotEmpty()) ComposerQuotedDrafts(quotes, palette, onRemoveQuote, onQuoteCommentChange)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -133,7 +151,9 @@ internal fun ChatInputArea(
             ) {
                 if (inputText.isEmpty()) {
                     BasicText(
-                        text = if (controller.isBusy) {
+                        text = if (quotes.isNotEmpty()) {
+                            "补充问题，或直接发送引用…"
+                        } else if (controller.isBusy) {
                             "AI 正在回复，继续输入并按 Enter 可加入排队..."
                         } else {
                             "问问 Aura 你的听歌品味，或输入 / 使用快捷指令..."
@@ -210,17 +230,7 @@ internal fun ChatInputArea(
                             }
 
                             if ((event.key == Key.Enter || event.key == Key.NumPadEnter) && !event.isShiftPressed) {
-                                if (inputText.isNotBlank()) {
-                                    val exactSlash = AuraSlashCommands.findExactMatch(inputText)
-                                    if (exactSlash != null) {
-                                        onExecuteSlashCommand(exactSlash)
-                                    } else {
-                                        val toSend = inputText
-                                        onInputChange("")
-                                        onDismissAllPopups()
-                                        controller.sendMessage(toSend)
-                                    }
-                                }
+                                submitInput()
                                 true
                             } else {
                                 false
@@ -384,25 +394,13 @@ internal fun ChatInputArea(
 
                 ComposerActionButtons(
                     isBusy = controller.isBusy,
-                    hasInput = inputText.isNotBlank(),
+                    hasInput = inputText.isNotBlank() || quotes.isNotEmpty(),
                     palette = palette,
                     onStop = {
                         onDismissAllPopups()
                         controller.stopCurrentRequest()
                     },
-                    onSend = {
-                        onDismissAllPopups()
-                        if (inputText.isNotBlank()) {
-                            val exactSlash = AuraSlashCommands.findExactMatch(inputText)
-                            if (exactSlash != null) {
-                                onExecuteSlashCommand(exactSlash)
-                            } else {
-                                val toSend = inputText
-                                onInputChange("")
-                                controller.sendMessage(toSend)
-                            }
-                        }
-                    }
+                    onSend = ::submitInput
                 )
             }
         }

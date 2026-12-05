@@ -29,13 +29,21 @@ class OpenAiClient private constructor(
     private val libraryService: LibraryService,
     private val chatGptTokenProvider: (forceRefresh: Boolean) -> String,
     private val toolRegistry: AuraToolRegistry,
-    private val transport: LlmHttpTransport
+    private val transport: LlmHttpTransport,
+    private val diagnosticsSink: (JSONObject) -> Unit = { AuraLog.info("request_metrics $it") }
 ) : ConversationEngine, ModelCatalog {
     internal constructor(
         libraryService: LibraryService,
         toolRegistry: AuraToolRegistry,
         chatGptTokenProvider: (Boolean) -> String
     ) : this(libraryService, chatGptTokenProvider, toolRegistry, LlmHttpTransport())
+
+    internal constructor(
+        libraryService: LibraryService,
+        toolRegistry: AuraToolRegistry,
+        chatGptTokenProvider: (Boolean) -> String,
+        diagnosticsSink: (JSONObject) -> Unit
+    ) : this(libraryService, chatGptTokenProvider, toolRegistry, LlmHttpTransport(), diagnosticsSink)
 
     constructor(
         libraryService: LibraryService,
@@ -46,23 +54,43 @@ class OpenAiClient private constructor(
     ) : this(libraryService, chatGptTokenProvider, AuraToolRegistry(libraryService, hostActions), LlmHttpTransport())
 
     override fun complete(request: ConversationRequest, events: ConversationEvents): ConversationResult {
-        request.cancellation.check()
-        libraryService.ensureLoaded()
-        request.cancellation.check()
-        val snapshot = libraryService.snapshot()
-        // 每次请求独占协议运行状态与连接；共享工具端口和提案服务，不共享可变对话历史。
-        val session = OpenAiClient(
-            libraryService.forSnapshot(snapshot), chatGptTokenProvider,
-            toolRegistry.forSnapshot(snapshot, request.sessionId, request.settings.autoSwitchToListLoop),
-            LlmHttpTransport(request.cancellation)
-        )
-        val reply = session.sendMessage(request.prompt, request.settings, request.history,
-            events.onStatus, events.onDelta, events.onReasoningDelta, events.onActivity) { request.cancellation.isCancelled }
-        request.cancellation.check()
-        return ConversationResult(reply, request.history + listOf(
-            JSONObject().put("role", "user").put("content", request.prompt),
-            JSONObject().put("role", "assistant").put("content", reply.text)
-        ))
+        val diagnostics = RequestDiagnostics()
+        val protocol = when {
+            request.settings.isAnthropic() -> "anthropic"
+            request.settings.isChatGptSubscription() -> "responses"
+            else -> "chat_completions"
+        }
+        var outcome = "failed"
+        try {
+            request.cancellation.check()
+            libraryService.ensureLoaded()
+            request.cancellation.check()
+            val snapshot = libraryService.snapshot()
+            // 每次请求独占协议运行状态与连接；共享工具端口和提案服务，不共享可变对话历史。
+            val session = OpenAiClient(
+                libraryService.forSnapshot(snapshot), chatGptTokenProvider,
+                toolRegistry.forSnapshot(snapshot, request.sessionId),
+                LlmHttpTransport(request.cancellation, diagnostics)
+            )
+            val reply = session.sendMessage(request.prompt, request.settings, request.history,
+                events.onStatus, { piece ->
+                    diagnostics.finalText(piece)
+                    events.onDelta(piece)
+                }, events.onReasoningDelta, events.onActivity, events.onDraft) { request.cancellation.isCancelled }
+            request.cancellation.check()
+            val result = ConversationResult(reply, request.history + listOf(
+                JSONObject().put("role", "user").put("content", request.prompt),
+                JSONObject().put("role", "assistant").put("content", reply.text)
+            ))
+            outcome = "returned"
+            return result
+        } catch (error: InterruptedException) {
+            outcome = "cancelled"
+            throw error
+        } finally {
+            if (request.cancellation.isCancelled || Thread.currentThread().isInterrupted) outcome = "cancelled"
+            diagnosticsSink(diagnostics.report(protocol, outcome))
+        }
     }
     private val responsesRunner = OpenAiResponsesRunner(transport, toolRegistry, chatGptTokenProvider)
     private val anthropicRunner = AnthropicRunner(transport, toolRegistry)
@@ -89,7 +117,7 @@ class OpenAiClient private constructor(
             readTimeoutMs = 30_000
         )
         return try {
-            val status = conn.responseCode
+            val status = transport.responseCode(conn)
             val body = transport.readResponseBody(conn, status)
             if (status !in 200..299) {
                 val errMsg = transport.extractErrorMessage(body).ifBlank { "HTTP $status" }
@@ -97,6 +125,7 @@ class OpenAiClient private constructor(
             }
             parseModelIds(body)
         } finally {
+            transport.clearActiveConnection(conn)
             conn.disconnect()
         }
     }
@@ -139,6 +168,7 @@ class OpenAiClient private constructor(
         onDelta: (String) -> Unit = {},
         onReasoningDelta: (String) -> Unit = {},
         onActivity: (ConversationActivity) -> Unit = {},
+        onDraft: (String) -> Unit = {},
         isCancelled: () -> Boolean = { false }
     ): ChatReply {
         if (!settings.isChatGptSubscription() && settings.requiresApiKey() && settings.apiKey.isBlank()) {
@@ -168,7 +198,8 @@ class OpenAiClient private constructor(
                 isCancelled = isCancelled,
                 onProposal = { latestProposal = it },
                 onPendingAction = { pendingActions.add(it) },
-                onActivity = onActivity
+                onActivity = onActivity,
+                onDraft = onDraft
             )
             if (latestProposal == null) {
                 latestProposal = parseFallbackProposal(loopReply.text)
@@ -198,7 +229,8 @@ class OpenAiClient private constructor(
                 isCancelled = isCancelled,
                 onProposal = { latestProposal = it },
                 onPendingAction = { pendingActions.add(it) },
-                onActivity = onActivity
+                onActivity = onActivity,
+                onDraft = onDraft
             )
             if (latestProposal == null) {
                 latestProposal = parseFallbackProposal(loopReply.text)
@@ -230,7 +262,8 @@ class OpenAiClient private constructor(
                 isCancelled = isCancelled,
                 onProposal = { latestProposal = it },
                 onPendingAction = { pendingActions.add(it) },
-                onActivity = onActivity
+                onActivity = onActivity,
+                onDraft = onDraft
             )
             if (latestProposal == null) {
                 latestProposal = parseFallbackProposal(loopReply.text)
@@ -272,21 +305,25 @@ class OpenAiClient private constructor(
         isCancelled: () -> Boolean,
         onProposal: (PlaylistProposal) -> Unit,
         onPendingAction: (PendingHostAction) -> Unit = {},
-        onActivity: (ConversationActivity) -> Unit = {}
+        onActivity: (ConversationActivity) -> Unit = {},
+        onDraft: (String) -> Unit = {}
     ): LoopReply {
         val tools = toolRegistry.buildChatCompletionToolsSchema()
-        val maxRounds = 6
+        val phase = ToolPhase(transport.diagnostics)
         var anyStreamed = false
         val allReasoning = StringBuilder()
         var formatCorrectionUsed = false
 
-        for (round in 1..maxRounds) {
+        fun toolPhaseMessages() = JSONArray(workingMessages).put(
+            JSONObject().put("role", "system").put("content", phase.instruction))
+
+        for (round in 1..(ToolPhase.MAX_ROUNDS + 1)) {
             transport.checkCancelled(isCancelled)
-            onStatus(if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
+            onStatus(if (phase.completingPlaylist) "正在核对工具处理结果..." else if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
             val body = JSONObject()
                 .put("model", settings.model)
-                .put("messages", JSONArray(workingMessages))
-                .put("tools", tools)
+                .put("messages", toolPhaseMessages())
+                .put("tools", if (phase.completingPlaylist) AuraToolSchemas.playlistCompletionSchema() else tools)
                 .put("tool_choice", "auto")
                 .put("stream", true)
             applyChatCompletionReasoningEffort(body, settings.effectiveReasoningEffort)
@@ -297,9 +334,9 @@ class OpenAiClient private constructor(
                 result = postChatCompletionStream(
                     settings = settings,
                     body = body,
-                    allowToolFallback = true,
-                    // 本轮可能在文字之后返回工具调用；结果确定前不能将说明发布为最终正文。
-                    onDelta = {},
+                    allowToolFallback = !phase.completingPlaylist,
+                    // 工具阶段与最终回答分开请求，过程文字不会先进入正文再撤回。
+                    onDelta = onDraft,
                     onReasoning = { onStatus("正在深度思考...") },
                     onReasoningDelta = { piece ->
                         if (!roundReasoningStarted && allReasoning.isNotEmpty()) {
@@ -313,7 +350,8 @@ class OpenAiClient private constructor(
                     isCancelled = isCancelled
                 )
                 if (!result.hasUnparsedToolMarkup || (result.toolCalls?.length() ?: 0) > 0) break
-                if (formatCorrectionUsed) {
+                if (result.content.isNotBlank()) onActivity(ConversationActivity(result.content, isRoundText = true))
+                if (formatCorrectionUsed || phase.completingPlaylist) {
                     onDelta(UNPARSED_TOOL_NOTICE)
                     return LoopReply(UNPARSED_TOOL_NOTICE, true, allReasoning.toString().trim())
                 }
@@ -321,22 +359,23 @@ class OpenAiClient private constructor(
                 formatCorrectionUsed = true
                 workingMessages.add(JSONObject().put("role", "system").put("content",
                     "上一次响应将工具调用写成了正文标记，未执行这些调用。请只通过 API 的 tool_calls 字段调用已提供工具；不要在正文输出 DSML、XML 或工具参数。已返回结果的工具不要重复调用；需要确认的操作只提交预览。"))
-                body.put("messages", JSONArray(workingMessages))
+                body.put("messages", toolPhaseMessages())
                 onStatus("正在纠正模型的工具调用格式…")
             }
             if (result.streamedText) anyStreamed = true
 
             val toolCalls = result.toolCalls
+            if (result.content.isNotBlank()) onActivity(ConversationActivity(result.content, isRoundText = true))
             if (toolCalls == null || toolCalls.length() == 0) {
-                if (result.content.isNotEmpty()) onDelta(result.content)
-                return LoopReply(
-                    text = result.content.ifEmpty { "已完成处理。" },
-                    streamed = anyStreamed,
-                    reasoning = allReasoning.toString().trim()
-                )
+                if (phase.continueAfter(round, hasToolCalls = false)) {
+                    if (result.content.isNotBlank()) workingMessages.add(JSONObject().put("role", "assistant").put("content", result.content)
+                        .apply { if (result.reasoning.isNotEmpty()) put("reasoning_content", result.reasoning) })
+                    workingMessages.add(JSONObject().put("role", "user").put("content", PLAYLIST_COMPLETION_CONTINUE))
+                    continue
+                }
+                break
             }
 
-            if (result.content.isNotBlank()) onActivity(ConversationActivity(result.content))
             workingMessages.add(
                 JSONObject()
                     .put("role", "assistant")
@@ -354,7 +393,8 @@ class OpenAiClient private constructor(
                 val rawArgs = func.opt("arguments") as? String ?: ""
                 val args = parseToolArguments(rawArgs)
 
-                val toolResult = if (args == null) INVALID_TOOL_ARGUMENTS else toolRegistry.executeTool(
+                val toolResult = phase.executeTool(
+                    registry = toolRegistry,
                     name = funcName,
                     args = args,
                     onStatus = onStatus,
@@ -369,19 +409,21 @@ class OpenAiClient private constructor(
                         .put("content", toolResult)
                 )
             }
+            if (!phase.continueAfter(round, hasToolCalls = true)) break
         }
 
         transport.checkCancelled(isCancelled)
         onStatus("正在生成最终回复...")
-        workingMessages.add(JSONObject().put("role", "system").put("content",
-            "本轮工具处理已达到上限。现在只用自然语言汇总真实工具结果，明确哪些已执行、哪些待用户确认、哪些尚未处理。不要继续调用或在正文模拟工具，不要声称未执行的操作已完成。"))
+        val finalMessages = JSONArray(workingMessages).put(
+            JSONObject().put("role", "system").put("content", finalReplyInstruction(phase.limitReached, phase.playlistCreated)))
         val summaryBody = JSONObject()
             .put("model", settings.model)
-            .put("messages", JSONArray(workingMessages))
+            .put("messages", finalMessages)
             .put("tools", tools)
             .put("tool_choice", "none")
             .put("stream", true)
         applyChatCompletionReasoningEffort(summaryBody, settings.effectiveReasoningEffort)
+        var finalReasoningStarted = false
         val summaryResult = postChatCompletionStream(
             settings = settings,
             body = summaryBody,
@@ -389,6 +431,11 @@ class OpenAiClient private constructor(
             onDelta = onDelta,
             onReasoning = { onStatus("正在深度思考...") },
             onReasoningDelta = { piece ->
+                if (!finalReasoningStarted && allReasoning.isNotEmpty()) {
+                    allReasoning.append("\n\n")
+                    onReasoningDelta("\n\n")
+                }
+                finalReasoningStarted = true
                 allReasoning.append(piece)
                 onReasoningDelta(piece)
             },
@@ -397,7 +444,7 @@ class OpenAiClient private constructor(
         if (summaryResult.streamedText) anyStreamed = true
         val summaryText = finishChatText(summaryResult, onDelta)
         return LoopReply(
-            text = summaryText.ifEmpty { "本轮工具处理已达到上限，请查看操作结果和待确认卡片；未处理的部分可继续提问。" },
+            text = summaryText.ifEmpty { if (phase.limitReached) "本次对话已达到插件的工具处理轮次上限，请查看已有操作结果和卡片。" else "模型未返回回答，请重试。" },
             streamed = anyStreamed,
             reasoning = allReasoning.toString().trim()
         )
@@ -472,11 +519,12 @@ class OpenAiClient private constructor(
         )
         return try {
             transport.writeRequestBody(conn, body)
-            val status = conn.responseCode
+            val status = transport.responseCode(conn)
             val respBody = transport.readResponseBody(conn, status)
             handleHttpErrorIfNeeded(status, respBody, allowToolFallback)
             JSONObject(respBody)
         } finally {
+            transport.clearActiveConnection(conn)
             conn.disconnect()
         }
     }
@@ -502,7 +550,7 @@ class OpenAiClient private constructor(
         try {
             transport.checkCancelled(isCancelled)
             transport.writeRequestBody(conn, body)
-            val status = conn.responseCode
+            val status = transport.responseCode(conn)
             val contentType = conn.contentType.orEmpty().lowercase()
 
             if (status !in 200..299) {
@@ -515,6 +563,8 @@ class OpenAiClient private constructor(
                         lowerErr.contains("extra") || lowerErr.contains("invalid")
                     ) {
                         val stripped = JSONObject(body.toString()).apply { remove("reasoning_effort") }
+                        // 失败响应已读完，重试的耗时不能再次计入这次尝试。
+                        transport.finishRequest(conn)
                         return postChatCompletionStream(
                             settings = settings,
                             body = stripped,

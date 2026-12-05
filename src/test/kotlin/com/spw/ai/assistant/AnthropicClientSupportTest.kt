@@ -35,7 +35,7 @@ class AnthropicClientSupportTest {
 
     @Test
     fun `convertToolsToAnthropicFormat maps parameters to input_schema`() {
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() })
         val openAiSchema = AuraToolRegistry(library).buildChatCompletionToolsSchema()
         val anthropicTools = convertToolsToAnthropicFormat(openAiSchema)
 

@@ -73,6 +73,8 @@ class LocalDataStore(
     private val baseDir: Path = defaultDataDir(),
     fileAccess: JsonFileAccess = NioJsonFileAccess
 ) {
+    internal val personalPreferences = PersonalPreferences.file(baseDir.resolve("personal_preferences.json"), fileAccess)
+    private val coverPreviews = CoverPreviewStore(baseDir.resolve("cover-previews"))
     private val presetsFile: Path get() = baseDir.resolve("presets.json")
     private val chatHistoryFile: Path get() = baseDir.resolve("chat_history.json")
     private val presetsDocument = VersionedJsonDocument(presetsFile, SCHEMA_VERSION, fileAccess) {
@@ -291,6 +293,7 @@ class LocalDataStore(
         }
 
         val sessionsArr = JSONArray()
+        val previewReferences = mutableMapOf<String, String>()
         for (session in trimmedSessions) {
             sessionsArr.put(
                 JSONObject()
@@ -298,7 +301,7 @@ class LocalDataStore(
                     .put("title", session.title.ifBlank { deriveSessionTitle(session.displayMessages) })
                     .put("updatedAtMs", session.updatedAtMs)
                     .put("llmHistory", serializeLlmHistory(session.llmHistory.takeLast(MAX_LLM_HISTORY)))
-                    .put("displayMessages", serializeDisplayMessages(session.displayMessages.takeLast(MAX_DISPLAY_HISTORY)))
+                    .put("displayMessages", serializeDisplayMessages(session.displayMessages.takeLast(MAX_DISPLAY_HISTORY), previewReferences))
             )
         }
 
@@ -396,7 +399,7 @@ class LocalDataStore(
         }
     }
 
-    private fun serializeDisplayMessages(displayMessages: List<ChatDisplayMessage>): JSONArray = JSONArray().apply {
+    private fun serializeDisplayMessages(displayMessages: List<ChatDisplayMessage>, previewReferences: MutableMap<String, String>): JSONArray = JSONArray().apply {
         for (m in displayMessages) {
             val item = JSONObject()
                 .put("sender", m.sender)
@@ -427,7 +430,9 @@ class LocalDataStore(
                         .put("id", action.id).put("toolName", action.toolName).put("title", action.title)
                         .put("summary", action.summary).put("status", action.status.name)
                         .put("resultMessage", action.resultMessage)
-                        .put("reviewDetails", action.reviewDetails).put("coverPreview", action.coverPreview)
+                        .put("reviewDetails", action.reviewDetails)
+                        .put("coverPreviewRef", if (action.coverPreview.isEmpty()) action.coverPreviewReference
+                            else previewReferences.getOrPut(action.coverPreview) { coverPreviews.save(action.coverPreview) })
                         .put("metadataPreview", metadataPreviewJson(action.metadataPreview))
                         .put("metadataResult", action.metadataResult?.let(::metadataResultJson))) }
                 })
@@ -456,7 +461,7 @@ class LocalDataStore(
             add(PendingHostAction(obj.optString("id", newId()), obj.optString("toolName", ""),
                 obj.optString("title", "历史操作"), obj.optString("summary", ""), "", status, message,
                 parseMetadataPreview(obj.optJSONArray("metadataPreview")), parseMetadataResult(obj.optJSONObject("metadataResult")),
-                obj.optString("reviewDetails"), obj.optString("coverPreview")))
+                obj.optString("reviewDetails"), if (obj.has("coverPreviewRef")) coverPreviews.load(obj.optString("coverPreviewRef")) else obj.optString("coverPreview"), obj.optString("coverPreviewRef")))
         }
     }
 
@@ -508,7 +513,7 @@ class LocalDataStore(
 
     companion object {
         const val SCHEMA_VERSION = 1
-        const val CHAT_SCHEMA_VERSION = 2
+        const val CHAT_SCHEMA_VERSION = 3
         const val DEFAULT_SESSION_TITLE = "新对话"
         private const val MAX_SESSIONS = 30
         private const val MAX_LLM_HISTORY = 20

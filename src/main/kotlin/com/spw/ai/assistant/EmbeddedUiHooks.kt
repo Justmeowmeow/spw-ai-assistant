@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composer
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.currentComposer
@@ -40,7 +41,9 @@ import com.xuncorp.spw.workshop.api.hook.HookHandle
 class EmbeddedUiHooks(
     private val controller: EmbeddedUiController
 ) {
-    private val handles = mutableListOf<HookHandle>()
+    private val hookLifetime = HookLifetime()
+    private fun own(handle: HookHandle, update: () -> Unit = {}): Boolean =
+        hookLifetime.add({ handle.unhook() }, update)
     private val hostContentHideHookAttempted = AtomicBoolean(false)
 
     internal enum class InstallState { INACTIVE, PERMISSION_DENIED, HOOK_FAILED, ACTIVE }
@@ -61,12 +64,12 @@ class EmbeddedUiHooks(
 
     fun install() {
         if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) {
-            installState = InstallState.PERMISSION_DENIED
+            hookLifetime.commit { installState = InstallState.PERMISSION_DENIED }
             AuraLog.warn("未授予 CLASS_TRANSFORM 权限，内嵌原生 UI 未启用。")
             return
         }
 
-        installState = InstallState.HOOK_FAILED
+        if (!hookLifetime.commit { installState = InstallState.HOOK_FAILED }) return
         val registrar = WorkshopApi.hookRegistrar
 
         // 1. 主内容区叠加层 Hook：
@@ -82,48 +85,12 @@ class EmbeddedUiHooks(
                 inClass = NAV_CONTENT_SINGLETON_CLASS,
                 priority = 100
             ) {
-                CompositionLocalProvider(LocalAuraReducedMotion provides controller.hostPreferences.reduceMotion) {
-                    HostSidebarSelectionSync(
-                        isOpen = controller.isOpen,
-                        openTriggerSeq = controller.openTriggerSeq
-                    )
-                    AnimatedVisibility(
-                        visibleState = auraVisibilityState(controller.isOpen),
-                        enter = fadeIn(auraTween(180)) + slideInVertically(auraTween(210)) { it / 28 },
-                        exit = fadeOut(auraTween(140)) + slideOutVertically(auraTween(160)) { it / 40 }
-                    ) {
-                        EmbeddedAiScreen(
-                            controller = controller,
-                            startInsetDp = 0f
-                        )
-                    }
-                    // 从 SPW 配置页直接打开「模型管理与 Agent 接入」时，不切入 Aura 对话页，
-                    // 直接在当前配置页上方铺满遮罩并居中浮现弹窗（导航离开时由 Navigator Hook 自动关闭）
-                    AnimatedVisibility(
-                        visibleState = auraVisibilityState(!controller.isOpen && controller.showSettingsOverlay),
-                        enter = fadeIn(auraTween(150)),
-                        exit = fadeOut(auraTween(120))
-                    ) {
-                        val palette = rememberSpwPalette()
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                        ) {
-                            HostInputShield()
-                            EmbeddedSettingsModal(
-                                controller = controller,
-                                palette = palette,
-                                onDismiss = { controller.closeSettingsOverlay() }
-                            )
-                        }
-                    }
-                }
+                EmbeddedHostOverlay(controller, startInsetDp = 0f)
             }
         }
 
         if (appNavResult.isSuccess) {
-            handles.add(appNavResult.getOrThrow())
-            installState = InstallState.ACTIVE
+            if (!own(appNavResult.getOrThrow()) { installState = InstallState.ACTIVE }) return
         } else {
             AuraLog.warn("AppNavigation Hook 安装失败，尝试 NavigationContent", appNavResult.exceptionOrNull())
             val surfaceContentResult = runCatching {
@@ -139,48 +106,12 @@ class EmbeddedUiHooks(
                     ),
                     priority = 50
                 ) { call ->
-                    CompositionLocalProvider(LocalAuraReducedMotion provides controller.hostPreferences.reduceMotion) {
-                        HostSidebarSelectionSync(
-                            isOpen = controller.isOpen,
-                            openTriggerSeq = controller.openTriggerSeq
-                        )
-                        AnimatedVisibility(
-                            visibleState = auraVisibilityState(controller.isOpen),
-                            enter = fadeIn(auraTween(180)) + slideInVertically(auraTween(210)) { it / 28 },
-                            exit = fadeOut(auraTween(140)) + slideOutVertically(auraTween(160)) { it / 40 }
-                        ) {
-                            val startInsetDp = (call.getArgument(2) as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
-                            EmbeddedAiScreen(
-                                controller = controller,
-                                startInsetDp = startInsetDp
-                            )
-                        }
-                        AnimatedVisibility(
-                            visibleState = auraVisibilityState(!controller.isOpen && controller.showSettingsOverlay),
-                            enter = fadeIn(auraTween(150)),
-                            exit = fadeOut(auraTween(120))
-                        ) {
-                            val startInsetDp = (call.getArgument(2) as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
-                            val palette = rememberSpwPalette()
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(start = startInsetDp.dp)
-                            ) {
-                                HostInputShield()
-                                EmbeddedSettingsModal(
-                                    controller = controller,
-                                    palette = palette,
-                                    onDismiss = { controller.closeSettingsOverlay() }
-                                )
-                            }
-                        }
-                    }
+                    val startInsetDp = (call.getArgument(2) as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
+                    EmbeddedHostOverlay(controller, startInsetDp)
                 }
             }
             surfaceContentResult.onSuccess { handle ->
-                handles.add(handle)
-                installState = InstallState.ACTIVE
+                if (!own(handle) { installState = InstallState.ACTIVE }) return
             }.onFailure { err ->
                 AuraLog.warn("主内容区 Hook 安装失败", err)
                 return
@@ -224,8 +155,7 @@ class EmbeddedUiHooks(
                 }
             }
         }.onSuccess { handle ->
-            handles.add(handle)
-            sidebarHookInstalled = true
+            own(handle) { sidebarHookInstalled = true }
             AuraLog.info("左侧边栏入口 Hook 安装成功，位于设置上方。")
         }.onFailure { err ->
             AuraLog.warn("左侧边栏入口 Hook 安装失败，使用顶栏入口", err)
@@ -251,8 +181,7 @@ class EmbeddedUiHooks(
                 }
             }
         }.onSuccess { handle ->
-            handles.add(handle)
-            topBarHookInstalled = true
+            own(handle) { topBarHookInstalled = true }
             AuraLog.info("顶部标题栏图标入口 Hook 安装成功。")
         }.onFailure { err ->
             AuraLog.warn("顶部标题栏图标入口 Hook 安装失败", err)
@@ -278,7 +207,7 @@ class EmbeddedUiHooks(
                         }
                     }
                 }
-            }.onSuccess { handles.add(it) }
+            }.onSuccess { own(it) }
                 .onFailure { err ->
                     AuraLog.warn("Navigator.$navMethod Hook 失败", err)
                 }
@@ -304,7 +233,7 @@ class EmbeddedUiHooks(
                     }
                 }
             }
-        }.onSuccess { handles.add(it) }
+        }.onSuccess { own(it) }
             .onFailure { err -> AuraLog.warn("SidebarItemStyle 背景 Hook 失败", err) }
 
         runCatching {
@@ -320,7 +249,7 @@ class EmbeddedUiHooks(
                     }
                 }
             }
-        }.onSuccess { handles.add(it) }
+        }.onSuccess { own(it) }
             .onFailure { err -> AuraLog.warn("SidebarItemStyle 文字色 Hook 失败", err) }
 
         runCatching {
@@ -336,7 +265,7 @@ class EmbeddedUiHooks(
                     }
                 }
             }
-        }.onSuccess { handles.add(it) }
+        }.onSuccess { own(it) }
             .onFailure { err -> AuraLog.warn("SidebarItemStyle 字体样式 Hook 失败", err) }
 
         runCatching {
@@ -352,7 +281,7 @@ class EmbeddedUiHooks(
                     }
                 }
             }
-        }.onSuccess { handles.add(it) }
+        }.onSuccess { own(it) }
             .onFailure { err -> AuraLog.warn("SidebarItemStyle 蓝条指示器 Hook 失败", err) }
     }
 
@@ -385,24 +314,20 @@ class EmbeddedUiHooks(
                 sharedLayoutMethod.invoke(null, effectiveModifier, origContent, currentComposer, 0, 0)
             }
         }.onSuccess { handle ->
-            synchronized(handles) { handles.add(handle) }
-            Snapshot.withMutableSnapshot { isHostContentHiddenHookActive = true }
+            own(handle) { Snapshot.withMutableSnapshot { hostContentHideOwner = this@EmbeddedUiHooks } }
             AuraLog.info("主路由透明隐藏 Hook 延迟安装成功（已启用 8 种原生窗口材质透出）。")
         }.onFailure { err ->
-            Snapshot.withMutableSnapshot { isHostContentHiddenHookActive = false }
+            hookLifetime.commit { Snapshot.withMutableSnapshot { if (hostContentHideOwner === this@EmbeddedUiHooks) hostContentHideOwner = null } }
             AuraLog.warn("主路由透明隐藏 Hook 安装失败，回退至不透明画布模式", err)
         }
     }
 
     fun uninstall() {
-        installState = InstallState.INACTIVE
-        sidebarHookInstalled = false
-        topBarHookInstalled = false
-        hostContentHideHookAttempted.set(false)
-        Snapshot.withMutableSnapshot { isHostContentHiddenHookActive = false }
-        synchronized(handles) {
-            handles.forEach { runCatching { it.unhook() } }
-            handles.clear()
+        hookLifetime.close {
+            installState = InstallState.INACTIVE
+            sidebarHookInstalled = false
+            topBarHookInstalled = false
+            Snapshot.withMutableSnapshot { if (hostContentHideOwner === this@EmbeddedUiHooks) hostContentHideOwner = null }
         }
     }
 
@@ -413,7 +338,8 @@ class EmbeddedUiHooks(
         @Volatile
         internal var bypassSidebarStyleMask: Boolean = false
 
-        internal var isHostContentHiddenHookActive: Boolean by mutableStateOf(false)
+        private var hostContentHideOwner: EmbeddedUiHooks? by mutableStateOf(null)
+        internal val isHostContentHiddenHookActive: Boolean get() = hostContentHideOwner != null
 
         private const val APP_NAVIGATION_CLASS = SpwHostSymbols.APP_NAVIGATION_CLASS
         private const val APP_NAVIGATION_METHOD = SpwHostSymbols.APP_NAVIGATION_METHOD
@@ -431,5 +357,32 @@ class EmbeddedUiHooks(
         private const val CAPTION_BUTTONS_CLASS = SpwHostSymbols.CAPTION_BUTTONS_CLASS
         private const val DEBUG_CAPTION_BUTTON_CLASS = SpwHostSymbols.DEBUG_CAPTION_BUTTON_CLASS
         private const val DEBUG_CAPTION_BUTTON_METHOD = SpwHostSymbols.DEBUG_CAPTION_BUTTON_METHOD
+    }
+}
+
+
+/** 两个宿主 Hook 共用浮层；安装位置、优先级和起始边距仍由各自注册点决定。 */
+@Composable
+internal fun EmbeddedHostOverlay(controller: EmbeddedUiController, startInsetDp: Float) {
+    CompositionLocalProvider(LocalAuraReducedMotion provides controller.hostPreferences.reduceMotion) {
+        HostSidebarSelectionSync(isOpen = controller.isOpen, openTriggerSeq = controller.openTriggerSeq)
+        AnimatedVisibility(
+            visibleState = auraVisibilityState(controller.isOpen),
+            enter = fadeIn(auraTween(180)) + slideInVertically(auraTween(210)) { it / 28 },
+            exit = fadeOut(auraTween(140)) + slideOutVertically(auraTween(160)) { it / 40 }
+        ) {
+            EmbeddedAiScreen(controller = controller, startInsetDp = startInsetDp)
+        }
+        AnimatedVisibility(
+            visibleState = auraVisibilityState(!controller.isOpen && controller.showSettingsOverlay),
+            enter = fadeIn(auraTween(150)),
+            exit = fadeOut(auraTween(120))
+        ) {
+            val palette = rememberSpwPalette()
+            Box(Modifier.fillMaxSize().padding(start = startInsetDp.dp)) {
+                HostInputShield()
+                EmbeddedSettingsModal(controller = controller, palette = palette, onDismiss = controller::closeSettingsOverlay)
+            }
+        }
     }
 }

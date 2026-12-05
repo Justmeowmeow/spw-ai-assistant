@@ -44,6 +44,7 @@ internal class LocalBridgeServer(
     init { require(maxConnections > 0) }
     private val clients = ConcurrentHashMap.newKeySet<Socket>()
     private val running = AtomicBoolean(false)
+    @Volatile private var closed = false
     @Volatile
     private var serverSocket: ServerSocket? = null
     @Volatile
@@ -71,6 +72,7 @@ internal class LocalBridgeServer(
 
     @Synchronized
     fun start(): Result<Int> = runCatching {
+        check(!closed) { "本次 Aura 接口会话已关闭。" }
         if (running.get() && activePort > 0) {
             return@runCatching activePort
         }
@@ -140,7 +142,26 @@ internal class LocalBridgeServer(
     }
 
     @Synchronized
+    fun close() {
+        closed = true
+        stop()
+    }
+
+    @Synchronized
+    fun configure(enabled: Boolean, persist: Boolean): Result<Int> = runCatching {
+        check(!closed) { "本次 Aura 接口会话已关闭。" }
+        if (persist) saveBridgeEnabled(enabled, dataDir)
+        if (enabled) {
+            start().getOrThrow()
+        } else {
+            stop()
+            0
+        }
+    }
+
+    @Synchronized
     fun stop() {
+        val ownedToken = activeToken
         running.set(false)
         runCatching { serverSocket?.close() }
         serverSocket = null
@@ -153,10 +174,14 @@ internal class LocalBridgeServer(
         workerPool = null
         activePort = 0
         activeToken = ""
-        if (Files.exists(discoveryFile)) {
+        if (ownedToken.isNotEmpty() && Files.exists(discoveryFile)) {
             runCatching {
-                LocalDataStore.writeJsonAtomic(discoveryFile, JSONObject()
-                    .put("schemaVersion", 1).put("running", false).put("port", 0).put("token", "").toString(2))
+                synchronized(discoveryLock) {
+                    if (LocalDataStore.readJsonObject(discoveryFile)?.optString("token") == ownedToken) {
+                        LocalDataStore.writeJsonAtomic(discoveryFile, JSONObject()
+                            .put("schemaVersion", 1).put("running", false).put("port", 0).put("token", "").toString(2))
+                    }
+                }
             }.onFailure { AuraLog.warn("清空 Bridge 发现信息失败", it) }
         }
     }
@@ -171,7 +196,7 @@ internal class LocalBridgeServer(
             .put("pid", ProcessHandle.current().pid())
             .put("version", BuildInfo.VERSION)
             .put("startedAtMs", System.currentTimeMillis())
-        LocalDataStore.writeJsonAtomic(discoveryFile, obj.toString(2))
+        synchronized(discoveryLock) { LocalDataStore.writeJsonAtomic(discoveryFile, obj.toString(2)) }
     }
 
     private fun handleClient(socket: Socket, port: Int, token: String) {
@@ -669,6 +694,8 @@ description: Control Salt Player for Windows (SPW) via the local Aura plugin CLI
     }
 
     companion object {
+        // 启停锁属于实例；发现文件的 token 比较与撤销还必须和新实例的发布互斥。
+        private val discoveryLock = Any()
         const val LOOPBACK_HOST = "127.0.0.1"
         const val DEFAULT_PREFERRED_PORT = 18421
         const val BRIDGE_FILE_NAME = "bridge.json"

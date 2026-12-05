@@ -31,7 +31,7 @@ internal class AuraLibraryMaintenance(
         if (changesFiles) {
             val counts = snapshot.tracks.groupingBy { pathKey(it.item.path) }.eachCount()
             requireCall(tracks.all { counts[pathKey(it.path)] == 1 }, "多条曲目共用一个文件，不能作为独立音轨整理，请先核实 CUE 或重复入库。")
-            requireCall(paths.all(SpwLibraryFolderBridge::isSupportedAudioFile), "只处理独立音频文件，不移动 CUE、目录或其他附属文件。")
+            requireCall(paths.all(PathRules::isSupportedAudioFile), "只处理独立音频文件，不移动 CUE、目录或其他附属文件。")
         }
         val stamps = paths.map(files::stamp)
         val destinations = if (name == "organize_track_files") destinations(args, entries, paths) else emptyList()
@@ -212,7 +212,7 @@ internal class AuraLibraryMaintenance(
             requireCall(numbers.all { it in 1..snapshot.tracks.size.toLong() } && numbers.distinct().size == numbers.size, "曲库编号无效或重复，请重新查询。")
             return snapshot.resolve(numbers.map(Long::toInt))
         }
-        fun pathKey(path: String) = SpwLibraryFolderBridge.normalizeMatchKey(path)
+        fun pathKey(path: String) = PathRules.normalizeMatchKey(path)
         fun safeName(value: String): String {
             val clean = value.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().trimEnd('.')
             return if (clean.isBlank() || clean.substringBefore('.').uppercase(Locale.ROOT).matches(Regex("CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]"))) "_$clean" else clean

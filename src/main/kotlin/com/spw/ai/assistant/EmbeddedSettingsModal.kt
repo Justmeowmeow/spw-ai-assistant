@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +69,15 @@ internal fun EmbeddedSettingsModal(
     var showKey by remember { mutableStateOf(false) }
     var showModelDropdown by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
+    var memoryBaseline by remember { mutableStateOf(controller.personalRules) }
+    var memoryText by remember { mutableStateOf(controller.personalRules.joinToString("\n")) }
+    val memoryDirty = memoryText != memoryBaseline.joinToString("\n")
+    LaunchedEffect(controller.personalRules) {
+        if (!memoryDirty) {
+            memoryBaseline = controller.personalRules
+            memoryText = controller.personalRules.joinToString("\n")
+        }
+    }
 
     var baselineId by remember { mutableStateOf(initialPreset.id) }
     var baselineName by remember { mutableStateOf(initialPreset.name) }
@@ -101,7 +112,7 @@ internal fun EmbeddedSettingsModal(
         effectiveBaseUrlNow != baselineBaseUrl ||
         apiKey != baselineApiKey ||
         model != baselineModel ||
-        systemPrompt != baselineSystemPrompt
+        systemPrompt != baselineSystemPrompt || memoryDirty
 
     fun saveCurrentAndDismiss(shouldDismiss: Boolean) {
         val existingEffort = controller.presetsState.presets
@@ -118,21 +129,33 @@ internal fun EmbeddedSettingsModal(
             systemPrompt = systemPrompt.trim(),
             reasoningEffort = existingEffort
         )
-        controller.savePreset(preset = savedPreset)
-        syncBaseline(
-            id = savedPreset.id,
-            n = savedPreset.name,
-            p = provider,
-            u = savedPreset.baseUrl,
-            k = savedPreset.apiKey,
-            m = savedPreset.model,
-            sp = savedPreset.systemPrompt
-        )
-        showDiscardConfirm = false
-        if (shouldDismiss) onDismiss()
+        fun finishSave() {
+            controller.savePreset(preset = savedPreset)
+            syncBaseline(
+                id = savedPreset.id,
+                n = savedPreset.name,
+                p = provider,
+                u = savedPreset.baseUrl,
+                k = savedPreset.apiKey,
+                m = savedPreset.model,
+                sp = savedPreset.systemPrompt
+            )
+            showDiscardConfirm = false
+            if (shouldDismiss) onDismiss()
+        }
+        if (memoryDirty) {
+            controller.savePersonalPreferences(memoryBaseline, memoryText) { saved ->
+                if (saved) {
+                    memoryBaseline = controller.personalRules
+                    memoryText = controller.personalRules.joinToString("\n")
+                    finishSave()
+                }
+            }
+        } else finishSave()
     }
 
     fun requestClose() {
+        if (controller.personalPreferencesBusy) return
         if (hasUnsavedChanges) {
             showDiscardConfirm = true
         } else {
@@ -141,6 +164,7 @@ internal fun EmbeddedSettingsModal(
     }
 
     fun loadPresetIntoForm(p: ApiPreset) {
+        controller.resetModelSettings()
         val resolvedProvider = ApiProvider.fromId(p.providerId) ?: ApiProvider.inferFromBaseUrl(p.baseUrl)
         editingId = p.id
         name = p.name
@@ -188,7 +212,7 @@ internal fun EmbeddedSettingsModal(
         ) {
             Column(
                 modifier = Modifier
-                    .width(640.dp)
+                    .widthIn(max = 640.dp).fillMaxWidth()
                     .fillMaxHeight(0.92f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(palette.popupBg)
@@ -211,7 +235,11 @@ internal fun EmbeddedSettingsModal(
                 ) {
                     AiMusicIcon(size = 20.dp)
                     BasicText(
-                        text = if (activeTab == "agent") "Aura · Agent 接入" else "Aura · 模型管理",
+                        text = when (activeTab) {
+                            "agent" -> "Aura · Agent 接入"
+                            "memory" -> "Aura · 本地记忆"
+                            else -> "Aura · 模型管理"
+                        },
                         style = TextStyle(
                             fontFamily = palette.fontFamily,
                             color = palette.textPrimary,
@@ -225,13 +253,12 @@ internal fun EmbeddedSettingsModal(
 
             Spacer(Modifier.height(10.dp))
 
-            // 顶部分栏：模型管理 | Agent 接入（参考 Amane 清晰下划线标签栏）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf("models" to "模型管理", "agent" to "Agent 接入").forEach { (tabId, label) ->
+                listOf("models" to "模型管理", "memory" to "本地记忆", "agent" to "Agent 接入").forEach { (tabId, label) ->
                     val selected = activeTab == tabId
                     Column(
                         modifier = Modifier
@@ -278,7 +305,17 @@ internal fun EmbeddedSettingsModal(
                 )
             }
 
-            if (activeTab == "agent") {
+            if (activeTab == "memory") {
+                PersonalPreferencesPanel(memoryText, { memoryText = it }, controller.personalPreferencesReady,
+                    controller.personalPreferencesBusy, controller.personalPreferencesFeedback, palette, Modifier.weight(1f)) {
+                    controller.savePersonalPreferences(memoryBaseline, memoryText) { saved ->
+                        if (saved) {
+                            memoryBaseline = controller.personalRules
+                            memoryText = controller.personalRules.joinToString("\n")
+                        }
+                    }
+                }
+            } else if (activeTab == "agent") {
                 EmbeddedAgentAccessPanel(
                     controller = controller,
                     palette = palette,
@@ -294,6 +331,7 @@ internal fun EmbeddedSettingsModal(
                 controller.presetsState.presets.forEach { p ->
                     val active = p.id == editingId
                     SoftTagButton(
+                        fontFamily = palette.fontFamily,
                         text = p.name,
                         bg = if (active) palette.accent else palette.subtleBg,
                         fg = if (active) Color.White else palette.textPrimary,
@@ -304,11 +342,13 @@ internal fun EmbeddedSettingsModal(
                 }
                 val isCreatingNewPreset = controller.presetsState.presets.none { it.id == editingId }
                 SoftTagButton(
+                    fontFamily = palette.fontFamily,
                     text = "+ 新建预设",
                     bg = if (isCreatingNewPreset) palette.accent else palette.accentSoft,
                     fg = if (isCreatingNewPreset) Color.White else palette.accentText,
                     borderColor = if (isCreatingNewPreset) null else palette.accentBorder
                 ) {
+                    controller.resetModelSettings()
                     editingId = LocalDataStore.newId()
                     provider = ApiProvider.DEEPSEEK
                     name = provider.shortPresetName
@@ -319,6 +359,7 @@ internal fun EmbeddedSettingsModal(
                 }
                 if (controller.presetsState.presets.size > 1) {
                     SoftTagButton(
+                        fontFamily = palette.fontFamily,
                         text = "删除当前",
                         bg = palette.errorSoft,
                         fg = palette.error,
@@ -348,12 +389,14 @@ internal fun EmbeddedSettingsModal(
                     ApiProvider.entries.forEach { p ->
                         val active = provider == p
                         SoftTagButton(
+                            fontFamily = palette.fontFamily,
                             text = p.displayName,
                             bg = if (active) palette.accent else palette.subtleBg,
                             fg = if (active) Color.White else palette.textPrimary,
                             borderColor = if (active) null else palette.border
                         ) {
                             val changed = provider != p
+                            if (changed) controller.resetModelSettings()
                             val trimmedName = name.trim()
                             val isDefaultPresetName = trimmedName.isEmpty() ||
                                 trimmedName == "新预设" ||
@@ -401,6 +444,7 @@ internal fun EmbeddedSettingsModal(
                     CompactTextField(
                         value = if (provider != ApiProvider.CUSTOM) provider.defaultBaseUrl else baseUrl,
                         onValueChange = {
+                            controller.resetModelSettings()
                             provider = ApiProvider.CUSTOM
                             baseUrl = it
                         },
@@ -413,7 +457,10 @@ internal fun EmbeddedSettingsModal(
                         Box(modifier = Modifier.weight(1f)) {
                             CompactTextField(
                                 value = apiKey,
-                                onValueChange = { apiKey = it },
+                                onValueChange = {
+                                    controller.resetModelSettings()
+                                    apiKey = it
+                                },
                                 placeholder = if (provider == ApiProvider.ANTHROPIC) "sk-ant-..." else "sk-...",
                                 palette = palette,
                                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation()
@@ -473,6 +520,7 @@ internal fun EmbeddedSettingsModal(
                 )
                 Spacer(Modifier.width(8.dp))
                 SoftTagButton(
+                    fontFamily = palette.fontFamily,
                     text = "保存并启用",
                     bg = palette.accent,
                     fg = Color.White,

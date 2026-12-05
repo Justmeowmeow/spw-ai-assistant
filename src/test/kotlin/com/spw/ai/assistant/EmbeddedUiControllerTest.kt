@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 class EmbeddedUiControllerTest {
 
     private fun newController(dir: java.nio.file.Path): EmbeddedUiController {
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() })
         val auth = ChatGptAuthService(dir)
         val tools = AuraToolRegistry(library)
         val client = OpenAiClient(library, tools, auth::getValidAccessToken)
@@ -267,7 +267,7 @@ class EmbeddedUiControllerTest {
         )
         store.saveChatSessions(ChatSessionsState(activeSessionId = "s2", sessions = listOf(s2, s1)))
 
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() })
         val auth = ChatGptAuthService(dir)
         val tools = AuraToolRegistry(library)
         val client = OpenAiClient(library, tools, auth::getValidAccessToken)

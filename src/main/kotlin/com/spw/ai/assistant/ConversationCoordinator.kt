@@ -17,7 +17,12 @@ class RequestCancellation {
 
     fun onCancel(callback: () -> Unit) {
         val invoke = synchronized(callbacks) {
-            if (cancelled.get()) true else { callbacks.add(callback); false }
+            if (cancelled.get()) {
+                true
+            } else {
+                callbacks.add(callback)
+                false
+            }
         }
         if (invoke) callback()
     }
@@ -48,14 +53,16 @@ data class ConversationActivity(
     val text: String,
     val id: String = "",
     val toolName: String = "",
-    val status: ActivityStatus = ActivityStatus.COMPLETE
+    val status: ActivityStatus = ActivityStatus.COMPLETE,
+    val isRoundText: Boolean = false
 )
 
 data class ConversationEvents(
     val onStatus: (String) -> Unit = {},
     val onDelta: (String) -> Unit = {},
     val onReasoningDelta: (String) -> Unit = {},
-    val onActivity: (ConversationActivity) -> Unit = {}
+    val onActivity: (ConversationActivity) -> Unit = {},
+    val onDraft: (String) -> Unit = {}
 )
 
 data class ConversationResult(val reply: ChatReply, val history: List<JSONObject>)

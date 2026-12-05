@@ -118,6 +118,7 @@ internal object SpwHostSymbols {
     const val PLAYBACK_CHANGE_DEVICE_METHOD = "changeDevice"
     const val PLAYBACK_SERVICE_GETTER = "getService\$Voxzen_composeApp"
     const val PLAYBACK_PLAYER_GETTER = "getPlayer"
+    const val PISCES_PLAYER_STATE_CLASS = "com.xuncorp.pisces.PiscesPlayer\$\u0782"
     const val PISCES_PLAYER_CLASS = "com.xuncorp.pisces.PiscesPlayer"
     const val PISCES_PLAYER_MODE_METHOD = "\u0797"
     const val PISCES_PLAYER_VOLUME_METHOD = "\u079A"

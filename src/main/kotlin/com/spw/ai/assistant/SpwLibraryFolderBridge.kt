@@ -1,11 +1,8 @@
 package com.spw.ai.assistant
 
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.util.Locale
 import kotlin.coroutines.Continuation
 
 data class HostLibraryFolder(
@@ -32,10 +29,6 @@ data class ScanPathsOutcome(
  * - 扫描指定本地文件或目录（RepoService.addOrUpdateTracks / rereadTracks）
  */
 object SpwLibraryFolderBridge {
-    private val AUDIO_EXTENSIONS = setOf(
-        "flac", "mp3", "wav", "m4a", "aac", "ogg", "opus",
-        "ape", "wv", "alac", "aiff", "aif", "dsf", "dff", "wma", "m4b", "mp4"
-    )
 
     fun listHostFolders(): Result<List<HostLibraryFolder>> = runCatching {
         val appDb = SpwHostDataBridge.resolveAppDatabase()
@@ -47,7 +40,7 @@ object SpwLibraryFolderBridge {
                 list.add(
                     HostLibraryFolder(
                         vri = vri,
-                        displayPath = toDisplayFsPath(vri),
+                        displayPath = PathRules.toDisplayFsPath(vri),
                         addedTimeMs = api.getLong(stmt, 1),
                         isActive = api.getInt(stmt, 2) != 0,
                         customName = api.getText(stmt, 3)
@@ -63,7 +56,7 @@ object SpwLibraryFolderBridge {
         customName: String = "",
         scanImmediately: Boolean = true
     ): Result<HostLibraryFolder> = runCatching {
-        val clean = toDisplayFsPath(folderPath)
+        val clean = PathRules.toDisplayFsPath(folderPath)
         require(clean.isNotBlank()) { "folder_path 不能为空。" }
         val localDir = Paths.get(clean).toAbsolutePath().normalize()
         require(Files.isDirectory(localDir)) { "本地文件夹不存在或不是目录：$localDir" }
@@ -99,7 +92,7 @@ object SpwLibraryFolderBridge {
 
         HostLibraryFolder(
             vri = vriStr,
-            displayPath = toDisplayFsPath(vriStr),
+            displayPath = PathRules.toDisplayFsPath(vriStr),
             addedTimeMs = now,
             isActive = true,
             customName = finalCustomName
@@ -110,12 +103,12 @@ object SpwLibraryFolderBridge {
         folderPathOrVri: String,
         removeTracksFromLibrary: Boolean = true
     ): Result<String> = runCatching {
-        val targetKey = normalizeMatchKey(folderPathOrVri)
+        val targetKey = PathRules.normalizeMatchKey(folderPathOrVri)
         require(targetKey.isNotBlank()) { "folder_path 不能为空。" }
 
         val folders = listHostFolders().getOrThrow()
         val matched = folders.firstOrNull {
-            normalizeMatchKey(it.vri) == targetKey || normalizeMatchKey(it.displayPath) == targetKey
+            PathRules.normalizeMatchKey(it.vri) == targetKey || PathRules.normalizeMatchKey(it.displayPath) == targetKey
         } ?: error("未在 SPW 音乐库文件夹列表中找到：$folderPathOrVri")
 
         val folderCls = Class.forName(SpwHostSymbols.FOLDER_ENTITY_CLASS)
@@ -166,15 +159,15 @@ object SpwLibraryFolderBridge {
         require(rawPaths.isNotEmpty()) { "paths 不能为空。" }
         val audioFiles = LinkedHashSet<Path>()
         for (raw in rawPaths) {
-            val clean = toDisplayFsPath(raw)
+            val clean = PathRules.toDisplayFsPath(raw)
             if (clean.isBlank()) continue
             val p = Paths.get(clean).toAbsolutePath().normalize()
             if (!Files.exists(p)) continue
             if (Files.isRegularFile(p)) {
-                if (isSupportedAudioFile(p)) audioFiles.add(p)
+                if (PathRules.isSupportedAudioFile(p)) audioFiles.add(p)
             } else if (Files.isDirectory(p)) {
                 Files.walk(p).use { stream ->
-                    stream.filter { Files.isRegularFile(it) && isSupportedAudioFile(it) }
+                    stream.filter { Files.isRegularFile(it) && PathRules.isSupportedAudioFile(it) }
                         .limit(MAX_SCAN_FILES.toLong())
                         .forEach { audioFiles.add(it) }
                 }
@@ -219,43 +212,6 @@ object SpwLibraryFolderBridge {
     internal fun vriValue(vriObj: Any): String {
         return (vriObj.javaClass.getMethod(SpwHostSymbols.VRI_VALUE_METHOD).invoke(vriObj) as? String)
             ?: vriObj.toString()
-    }
-
-    internal fun isSupportedAudioFile(path: Path): Boolean {
-        val name = path.fileName?.toString().orEmpty()
-        val dot = name.lastIndexOf('.')
-        if (dot <= 0 || dot == name.lastIndex) return false
-        return name.substring(dot + 1).lowercase(Locale.ROOT) in AUDIO_EXTENSIONS
-    }
-
-    internal fun toDisplayFsPath(raw: String): String {
-        var s = raw.trim()
-        if (s.isEmpty()) return ""
-        if (s.startsWith("file:///", ignoreCase = true)) {
-            s = s.substring(8)
-            s = runCatching {
-                URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8)
-            }.getOrDefault(s)
-        } else if (s.startsWith("file://", ignoreCase = true)) {
-            s = s.substring(7)
-            s = runCatching {
-                URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8)
-            }.getOrDefault(s)
-        }
-        s = s.replace('\\', '/')
-        while (s.length > 3 && s.endsWith('/')) {
-            s = s.dropLast(1)
-        }
-        return s
-    }
-
-    internal fun normalizeMatchKey(raw: String): String =
-        toDisplayFsPath(raw).lowercase(Locale.ROOT)
-
-    internal fun parentDirOf(rawFilePath: String): String {
-        val norm = toDisplayFsPath(rawFilePath)
-        val idx = norm.lastIndexOf('/')
-        return if (idx > 0) norm.substring(0, idx) else ""
     }
 
     private const val MAX_SCAN_FILES = 2000

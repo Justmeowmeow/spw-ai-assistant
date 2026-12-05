@@ -14,7 +14,7 @@ class LocalDataStoreTest {
             listOf(MetadataFieldChange(MetadataField.GENRE, listOf("Jazz", "Soul"), "Pop"))))
         val action = PendingHostAction(toolName = "edit_track_metadata", title = "编辑标签", summary = "原值 → 新值",
             argsJson = "must-not-restore", metadataPreview = details,
-            reviewDetails = "曲名：原路径 → 新路径", coverPreview = "fixture-thumbnail")
+            reviewDetails = "曲名：原路径 → 新路径", coverPreview = java.util.Base64.getEncoder().encodeToString("fixture-thumbnail".toByteArray()))
         val store = LocalDataStore(dir)
         val result = MetadataBatchResult(listOf(MetadataTrackResult(1, MetadataWriteStatus.VERIFIED, "已写入并核实")), "曲库刷新失败")
         store.saveChatSessions(ChatSessionsState("s", listOf(ChatSession("s", "标签", 1L, emptyList(), listOf(

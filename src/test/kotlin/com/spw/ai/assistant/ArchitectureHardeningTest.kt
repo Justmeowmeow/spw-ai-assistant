@@ -120,7 +120,7 @@ class ArchitectureHardeningTest {
 
     private fun controller(dir: Path, tools: AuraToolRegistry, engine: ConversationEngine,
                            executor: ExecutorService = boundedExecutor("fixture-aux", 1, 1)): EmbeddedUiController {
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() })
         return EmbeddedUiController(library, unusedCatalog, LocalDataStore(dir), ChatGptAuthService(dir),
             toastNotifier = { _, _ -> }, autoLoadOnInit = false, conversationEngine = engine, tools = tools,
             auxExecutor = executor).also {
@@ -132,7 +132,7 @@ class ArchitectureHardeningTest {
     fun `complete metadata results follow visible and inactive sessions into persisted history`() {
         for (switchSession in listOf(false, true)) {
             val dir = TestWorkspace.directory("metadata-projection-")
-            val tools = AuraToolRegistry(LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() }))
+            val tools = AuraToolRegistry(testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() }))
             val result = MetadataBatchResult(listOf(MetadataTrackResult(1, MetadataWriteStatus.VERIFIED, "verified")), "refresh fixture")
             val action = tools.actionService.register(pending().copy(toolName = "edit_track_metadata", reviewDetails = "reviewed fixture")) {
                 DirectToolResult(true, "done", metadataResult = result)
@@ -170,7 +170,7 @@ class ArchitectureHardeningTest {
         executor.execute { entered.countDown(); release.await(3, TimeUnit.SECONDS) }
         assertTrue(entered.await(3, TimeUnit.SECONDS))
         executor.execute { }
-        val tools = AuraToolRegistry(LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() }))
+        val tools = AuraToolRegistry(testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() }))
         val engine = object : ConversationEngine {
             override fun complete(request: ConversationRequest, events: ConversationEvents): ConversationResult = error("unused")
         }
@@ -187,7 +187,7 @@ class ArchitectureHardeningTest {
 
     @Test
     fun `snapshot registry cannot close services owned by the plugin root`() {
-        val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
+        val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() })
         val root = AuraToolRegistry(library)
         try {
             val action = root.actionService.register(pending()) { DirectToolResult(true, "done") }
@@ -218,7 +218,7 @@ class ArchitectureHardeningTest {
     fun `playback read failures stay distinct from empty paused and fatal conditions`() {
         val track = MediaItem("fixture", "fixture", "", "", "C:/fixture.flac", "fixture", 2020, "", 1, 1000L, false, true)
         fun library(current: () -> MediaItem?, playing: () -> Boolean = { false }, lyricsFail: Boolean = false) =
-            LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() }, currentMediaProvider = current,
+            testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() }, currentMediaProvider = current,
                 isPlayingProvider = playing, lyricsProvider = { if (lyricsFail) throw java.io.IOException("sensitive fixture"); emptyList() })
         assertTrue(library({ null }).getCurrentPlayingSummary().contains("当前没有"))
         assertTrue(library({ track }).getCurrentPlayingSummary().contains("暂停"))

@@ -40,32 +40,50 @@ data class QueuedPrompt(
 
 class EmbeddedUiController internal constructor(
     private val libraryService: LibraryService,
-    private val modelCatalog: ModelCatalog,
+    modelCatalog: ModelCatalog,
     private val dataStore: LocalDataStore,
     private val chatGptAuthService: ChatGptAuthService = ChatGptAuthService(),
     private val hostPrefsLoader: () -> HostPreferences = PluginConfig::loadHostPreferences,
     private val legacySeedLoader: () -> AiSettings = PluginConfig::loadLegacySeed,
     private val toastNotifier: (String, WorkshopApi.Ui.ToastType) -> Unit = { msg, type ->
-        runCatching { WorkshopApi.ui.toast(msg, type) }
+        optionalHostCall("显示插件通知失败") { WorkshopApi.ui.toast(msg, type) }
     },
     autoLoadOnInit: Boolean = true,
     conversationEngine: ConversationEngine,
     private val tools: AuraToolRegistry,
     private val conversationPolicy: ConversationPolicy = ConversationPolicy(),
-    private val auxExecutor: ExecutorService = boundedExecutor("spw-ai-embedded-aux", 4, 16)
+    private val auxExecutor: ExecutorService = boundedExecutor("spw-ai-embedded-aux", 4, 16),
+    private val signInOperation: ((String) -> Unit, () -> Boolean) -> ChatGptAuthState = { status, cancelled ->
+        chatGptAuthService.signInInteractive(onStatus = status, isCancelled = cancelled)
+    }
 ) {
     private val stateLock = Any()
-    private var disposed = false
+    @Volatile private var disposed = false
     private var displayedRequest: ConversationRequest? = null
     private var sessionSaveWarning: String? = null
     private val idGen = AtomicLong(1L)
     private val conversations = ConversationCoordinator(conversationEngine, conversationPolicy)
+    private val presetSettings = PresetSettingsFlow(dataStore, modelCatalog)
+    private var settingsRequest: Any? = null
+    private var presetSaveFeedback: Any? = null
+    @Volatile private var chatGptAuthRequest: Any? = null
+    private var chatGptAuthRevision = 0L
+    private data class HostSettingsRequest(val revision: Long, val authRevision: Long, val settings: AiSettings)
+    private var hostSettingsRequest: HostSettingsRequest? = null
     private val configurationRevision = AtomicLong(0L)
     private val sessionRevision = AtomicLong(0L)
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "spw-ai-embedded-io").apply { isDaemon = true }
     }
     private val hostActions: AuraHostActions get() = tools.hostActions
+    internal var personalRules by mutableStateOf<List<String>>(emptyList())
+        private set
+    internal var personalPreferencesReady by mutableStateOf(!autoLoadOnInit)
+        private set
+    internal var personalPreferencesBusy by mutableStateOf(false)
+        private set
+    internal var personalPreferencesFeedback by mutableStateOf("")
+        private set
 
     var isOpen by mutableStateOf(false)
         private set
@@ -167,12 +185,14 @@ class EmbeddedUiController internal constructor(
             // 遵循 SPW 插件性能指南：start() 运行在 UI 线程，避免在构造函数中同步读盘阻塞启动
             val initialConfigurationRevision = configurationRevision.get()
             val initialSessionRevision = sessionRevision.get()
+            val initialAuthRevision = chatGptAuthRevision
             ioExecutor.submit {
                 runCatching {
                     val prefs = hostPrefsLoader()
                     val loadedPresets = dataStore.loadPresets(legacySeedLoader)
                     val loadedAuth = chatGptAuthService.loadState()
                     val loadedSessions = dataStore.loadChatSessions()
+                    loadPersonalPreferences()
                     val activeSession = loadedSessions.activeSession()
                     val effectiveSessionsState = if (activeSession != null) {
                         loadedSessions
@@ -188,7 +208,7 @@ class EmbeddedUiController internal constructor(
                                 hostPreferences = prefs
                                 presetsState = loadedPresets
                             }
-                            chatGptAuthState = loadedAuth
+                            if (chatGptAuthRevision == initialAuthRevision) chatGptAuthState = loadedAuth
                             storageWarnings = currentStorageWarnings()
                             if (sessionRevision.get() == initialSessionRevision) {
                                 chatSessionsState = effectiveSessionsState
@@ -222,10 +242,11 @@ class EmbeddedUiController internal constructor(
         }
     }
 
-    private fun submitAux(onRejected: () -> Unit = {}, operation: () -> Unit) {
+    internal fun submitAux(onRejected: () -> Unit = {}, operation: () -> Unit) {
         try {
             auxExecutor.execute {
                 try {
+                    if (disposed) return@execute
                     operation()
                 } catch (error: Exception) {
                     if (error is InterruptedException) Thread.currentThread().interrupt()
@@ -243,7 +264,10 @@ class EmbeddedUiController internal constructor(
     }
 
     fun updateHostPreferences(prefs: HostPreferences) {
-        updateUiState { configurationRevision.incrementAndGet(); hostPreferences = prefs }
+        updateUiState {
+            configurationRevision.incrementAndGet()
+            hostPreferences = prefs
+        }
     }
 
     fun open() {
@@ -266,8 +290,11 @@ class EmbeddedUiController internal constructor(
 
     fun close() {
         withState {
-            isOpen = false
-            showSettingsOverlay = false
+            updateUiState {
+                isOpen = false
+                showSettingsOverlay = false
+                invalidateSettingsRequest()
+            }
         }
     }
 
@@ -277,16 +304,18 @@ class EmbeddedUiController internal constructor(
             settingsInitialTab = tab
             showSettingsOverlay = true
             val expectedRevision = configurationRevision.get()
+            val expectedAuthRevision = chatGptAuthRevision
             ioExecutor.submit {
                 runCatching {
                     val prefs = hostPrefsLoader()
                     val auth = chatGptAuthService.loadState()
                     val presets = dataStore.loadPresets(legacySeedLoader)
+                    loadPersonalPreferences()
                     val count = libraryService.getCachedCount()
                     val hasPerm = libraryService.hasLibraryReadPermission()
                     updateUiState {
                         if (configurationRevision.get() == expectedRevision) hostPreferences = prefs
-                        chatGptAuthState = auth
+                        if (chatGptAuthRevision == expectedAuthRevision) chatGptAuthState = auth
                         if (configurationRevision.get() == expectedRevision) presetsState = presets
                         storageWarnings = currentStorageWarnings()
                         cachedTrackCount = count
@@ -301,13 +330,20 @@ class EmbeddedUiController internal constructor(
 
     fun closeSettingsOverlay() {
         withState {
-            showSettingsOverlay = false
+            updateUiState {
+                showSettingsOverlay = false
+                invalidateSettingsRequest()
+            }
         }
     }
 
     fun dispose() {
         withState {
             if (disposed) return
+            settingsRequest = null
+            presetSaveFeedback = null
+            hostSettingsRequest = null
+            chatGptAuthRequest = null
             disposed = true
             displayedRequest = null
             conversations.close()
@@ -323,7 +359,10 @@ class EmbeddedUiController internal constructor(
             if (!ioExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
                 AuraLog.warn("插件关闭后仍有本地写入未完成，已保留队列继续保存")
             }
-        }, "spw-ai-storage-drain").apply { isDaemon = true; start() }
+        }, "spw-ai-storage-drain").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     fun activePreset(): ApiPreset = presetsState.activePreset()
@@ -332,105 +371,58 @@ class EmbeddedUiController internal constructor(
 
     fun activeReasoningEffort(): ReasoningEffort = ReasoningEffort.fromId(activePreset().reasoningEffort)
 
-    fun setReasoningEffort(effort: ReasoningEffort) {
-        withState {
-            val current = activePreset()
-            if (ReasoningEffort.fromId(current.reasoningEffort) == effort) return@withState
-            val updatedPreset = current.copy(reasoningEffort = effort.id)
-            val updatedState = dataStore.withUpsertedPreset(presetsState, updatedPreset, setActive = true)
-            updateUiState {
-                configurationRevision.incrementAndGet()
-                presetsState = updatedState
-                statusText = "已调整思考强度：${effort.displayName}"
-                statusTone = StatusTone.NORMAL
-            }
-            ioExecutor.submit {
-                persistPresets(updatedState)
-            }
-        }
+    fun setReasoningEffort(effort: ReasoningEffort) = withState {
+        if (!disposed) applyPresetEdit(presetSettings.setReasoningEffort(presetsState, effort))
     }
 
-    fun isPresetConfigured(preset: ApiPreset): Boolean {
-        val provider = ApiProvider.fromId(preset.providerId) ?: ApiProvider.inferFromBaseUrl(preset.baseUrl)
-        return when {
-            provider == ApiProvider.CHATGPT_SUBSCRIPTION -> chatGptAuthState.isSignedIn()
-            !provider.requiresApiKey -> true
-            PluginConfig.isLocalEndpoint(preset.baseUrl) -> true
-            else -> preset.apiKey.isNotBlank()
-        }
-    }
+    fun isPresetConfigured(preset: ApiPreset): Boolean =
+        presetSettings.isConfigured(preset, chatGptAuthState.isSignedIn())
 
     fun configuredPresets(): List<ApiPreset> =
         presetsState.presets.filter { isPresetConfigured(it) }
 
-    fun selectPreset(presetId: String) {
-        withState {
-            val target = presetsState.presets.firstOrNull { it.id == presetId } ?: return@withState
-            if (presetsState.activePresetId == presetId) return@withState
-            val updated = presetsState.copy(activePresetId = presetId)
-            updateUiState {
-                configurationRevision.incrementAndGet()
-                presetsState = updated
-                statusText = "已切换模型：${target.name} · ${target.model}"
-                statusTone = StatusTone.NORMAL
-            }
-            ioExecutor.submit {
-                persistPresets(updated)
-            }
-        }
+    fun selectPreset(presetId: String) = withState {
+        if (!disposed) applyPresetEdit(presetSettings.select(presetsState, presetId))
     }
 
-    fun currentEffectiveSettings(): AiSettings {
-        val prefs = hostPreferences
-        val preset = presetsState.activePreset()
-        val p = ApiProvider.fromId(preset.providerId) ?: ApiProvider.inferFromBaseUrl(preset.baseUrl)
-        return AiSettings(
-            providerId = p.id,
-            baseUrl = if (p != ApiProvider.CUSTOM) p.defaultBaseUrl else preset.baseUrl,
-            apiKey = preset.apiKey,
-            model = preset.model,
-            systemPrompt = preset.systemPrompt,
-            defaultPlaylistCount = prefs.defaultPlaylistCount,
-            showSidebarEntry = prefs.showSidebarEntry,
-            autoSwitchToListLoop = prefs.autoSwitchToListLoop,
-            reasoningEffort = preset.reasoningEffort
-        )
+    fun currentEffectiveSettings(): AiSettings = withState {
+        presetSettings.effectiveSettings(presetsState, hostPreferences)
     }
 
-    fun savePreset(preset: ApiPreset) {
-        withState {
-            val updatedPresets = dataStore.withUpsertedPreset(presetsState, preset, setActive = true)
-            updateUiState {
-                configurationRevision.incrementAndGet()
-                presetsState = updatedPresets
-                settingsFeedback = "预设已更新，正在保存…"
-                settingsFeedbackTone = StatusTone.NORMAL
-                statusText = "正在保存配置…"
-                statusTone = StatusTone.NORMAL
-            }
-            ioExecutor.submit {
-                persistPresets(updatedPresets)
-            }
-        }
+    fun savePreset(preset: ApiPreset) = withState {
+        if (!disposed) applyPresetEdit(presetSettings.save(presetsState, preset))
     }
 
-    fun deletePreset(presetId: String) {
-        withState {
-            if (presetsState.presets.size <= 1) {
-                setSettingsFeedback("至少保留一个预设", StatusTone.WARN)
-                return@withState
-            }
-            val updatedPresets = dataStore.withDeletedPreset(presetsState, presetId)
-            updateUiState {
+    fun deletePreset(presetId: String) = withState {
+        if (!disposed) applyPresetEdit(presetSettings.delete(presetsState, presetId))
+    }
+
+    private fun applyPresetEdit(edit: PresetEdit) {
+        val changed = edit.state !== presetsState
+        val saveFeedback = Any()
+        val previous = presetsState.activePreset()
+        val next = edit.state.activePreset()
+        updateUiState {
+            if (changed) {
                 configurationRevision.incrementAndGet()
-                presetsState = updatedPresets
-                settingsFeedback = "已删除预设"
-                settingsFeedbackTone = StatusTone.NORMAL
+                presetsState = edit.state
+                invalidateSettingsRequest()
+                presetSaveFeedback = saveFeedback
+                if (previous.id != next.id || previous.providerId != next.providerId ||
+                    previous.baseUrl != next.baseUrl || previous.apiKey != next.apiKey) {
+                    availableModels = emptyList()
+                }
             }
-            ioExecutor.submit {
-                persistPresets(updatedPresets)
+            edit.feedback?.let {
+                settingsFeedback = it.text
+                settingsFeedbackTone = it.tone
+            }
+            edit.status?.let {
+                statusText = it.text
+                statusTone = it.tone
             }
         }
+        if (changed) ioExecutor.submit { persistPresets(edit.state, saveFeedback) }
     }
 
     fun openUserManual() {
@@ -450,139 +442,281 @@ class EmbeddedUiController internal constructor(
         }
     }
 
-    fun fetchModelsAsync(tempSettings: AiSettings) {
-        if (settingsBusy) return
-        updateUiState {
-            settingsBusy = true
-            settingsFeedback = "正在获取可用模型列表..."
-            settingsFeedbackTone = StatusTone.NORMAL
-        }
-        submitAux(onRejected = {
-            settingsBusy = false
-            settingsFeedback = "后台任务已满，请稍后重试。"
-            settingsFeedbackTone = StatusTone.WARN
-        }) {
-            try {
-                val list = modelCatalog.fetchModels(tempSettings)
+    fun fetchModelsAsync(tempSettings: AiSettings) =
+        runSettingsQuery(tempSettings, "正在获取可用模型列表...") { presetSettings.fetchModels(tempSettings) }
+
+    fun testConnectionAsync(tempSettings: AiSettings) =
+        runSettingsQuery(tempSettings, "正在测试 API 连接...") { presetSettings.testConnection(tempSettings) }
+
+    private fun runSettingsQuery(settings: AiSettings, message: String, query: () -> ModelSettingsResult) {
+        val request = withState {
+            if (disposed || settingsBusy) return
+            if (settings.isChatGptSubscription() && chatGptAuthBusy) {
+                setSettingsFeedback("正在处理 ChatGPT 账号，请完成后重试模型查询。", StatusTone.WARN)
+                return
+            }
+            Any().also {
+                settingsRequest = it
+                presetSaveFeedback = null
                 updateUiState {
-                    availableModels = list
-                    settingsFeedback = "已拉取 ${list.size} 个可用模型"
-                    settingsFeedbackTone = StatusTone.SUCCESS
+                    settingsBusy = true
+                    settingsFeedback = message
+                    settingsFeedbackTone = StatusTone.NORMAL
                 }
-            } catch (e: Exception) {
-                setSettingsFeedback(e.message ?: "获取模型失败", StatusTone.ERROR)
-            } finally {
-                updateUiState { settingsBusy = false }
             }
         }
-    }
-
-    fun testConnectionAsync(tempSettings: AiSettings) {
-        if (settingsBusy) return
-        updateUiState {
-            settingsBusy = true
-            settingsFeedback = "正在测试 API 连接..."
-            settingsFeedbackTone = StatusTone.NORMAL
-        }
         submitAux(onRejected = {
-            settingsBusy = false
-            settingsFeedback = "后台任务已满，请稍后重试。"
-            settingsFeedbackTone = StatusTone.WARN
+            if (settingsRequest === request) {
+                settingsRequest = null
+                settingsBusy = false
+                settingsFeedback = "后台任务已满，请稍后重试。"
+                settingsFeedbackTone = StatusTone.WARN
+            }
         }) {
+            if (!withState { settingsRequest === request }) return@submitAux
             try {
-                val msg = modelCatalog.testConnection(tempSettings)
-                setSettingsFeedback(msg, StatusTone.SUCCESS)
-            } catch (e: Exception) {
-                setSettingsFeedback(e.message ?: "连接失败", StatusTone.ERROR)
+                val result = query()
+                updateUiState {
+                    if (settingsRequest === request) {
+                        result.models?.let { availableModels = it }
+                        settingsFeedback = result.feedback.text
+                        settingsFeedbackTone = result.feedback.tone
+                    }
+                }
             } finally {
-                updateUiState { settingsBusy = false }
+                updateUiState {
+                    if (settingsRequest === request) {
+                        settingsRequest = null
+                        settingsBusy = false
+                    }
+                }
             }
         }
     }
 
     fun testConnectionFromHostSettings() {
+        val request = withState {
+            if (disposed) return
+            val settings = currentEffectiveSettings()
+            if (settings.isChatGptSubscription() && chatGptAuthBusy) {
+                toastNotifier("正在处理 ChatGPT 账号，请完成后再测试连接。", WorkshopApi.Ui.ToastType.Warning)
+                return
+            }
+            HostSettingsRequest(configurationRevision.get(), chatGptAuthRevision, settings).also { hostSettingsRequest = it }
+        }
         toastNotifier("正在测试 API 连接...", WorkshopApi.Ui.ToastType.Success)
         submitAux {
-            try {
-                val msg = modelCatalog.testConnection(currentEffectiveSettings())
-                toastNotifier(msg, WorkshopApi.Ui.ToastType.Success)
-            } catch (e: Exception) {
-                toastNotifier("连接失败：${e.message ?: e.javaClass.simpleName}", WorkshopApi.Ui.ToastType.Error)
+            val result = presetSettings.testConnection(request.settings)
+            withState {
+                if (!disposed && hostSettingsRequest === request && configurationRevision.get() == request.revision &&
+                    (!request.settings.isChatGptSubscription() || chatGptAuthRevision == request.authRevision)) {
+                    val success = result.feedback.tone == StatusTone.SUCCESS
+                    toastNotifier(if (success) result.feedback.text else "连接失败：${result.feedback.text}",
+                        if (success) WorkshopApi.Ui.ToastType.Success else WorkshopApi.Ui.ToastType.Error)
+                }
             }
         }
     }
 
+    // 已在状态锁和 Snapshot 内调用；只撤销设置任务的提交资格，不影响聊天请求。
+    private fun invalidateSettingsRequest() {
+        settingsRequest = null
+        presetSaveFeedback = null
+        settingsBusy = false
+    }
+
     fun clearSettingsFeedback() {
         updateUiState {
+            invalidateSettingsRequest()
+            settingsFeedback = ""
+            settingsFeedbackTone = StatusTone.NORMAL
+        }
+    }
+
+    fun resetModelSettings() {
+        updateUiState {
+            invalidateSettingsRequest()
+            availableModels = emptyList()
             settingsFeedback = ""
             settingsFeedbackTone = StatusTone.NORMAL
         }
     }
 
     fun signInWithChatGptAsync(onModelsLoaded: (List<String>) -> Unit = {}) {
-        if (chatGptAuthBusy) return
-        updateUiState {
-            chatGptAuthBusy = true
-            settingsFeedback = "正在打开浏览器进行 ChatGPT 授权..."
-            settingsFeedbackTone = StatusTone.NORMAL
+        val request = withState {
+            if (disposed || chatGptAuthBusy) return
+            Any().also {
+                chatGptAuthRequest = it
+                chatGptAuthRevision++
+                updateUiState {
+                    invalidateSettingsRequest()
+                    settingsRequest = it
+                    chatGptAuthBusy = true
+                    settingsFeedback = "正在打开浏览器进行 ChatGPT 授权..."
+                    settingsFeedbackTone = StatusTone.NORMAL
+                }
+            }
         }
-        submitAux(onRejected = { chatGptAuthBusy = false }) {
+        submitAux(onRejected = {
+            if (chatGptAuthRequest === request) {
+                chatGptAuthRequest = null
+                chatGptAuthBusy = false
+                if (settingsRequest === request) {
+                    settingsRequest = null
+                    settingsFeedback = "后台任务已满，请稍后重试登录。"
+                    settingsFeedbackTone = StatusTone.WARN
+                }
+            }
+        }) {
+            if (disposed || chatGptAuthRequest !== request) return@submitAux
             try {
-                val newState = chatGptAuthService.signInInteractive(
-                    onStatus = { msg -> setSettingsFeedback(msg, StatusTone.NORMAL) }
+                val newState = signInOperation(
+                    { msg -> updateUiState {
+                        if (chatGptAuthRequest === request && settingsRequest === request) {
+                            settingsFeedback = msg
+                            settingsFeedbackTone = StatusTone.NORMAL
+                        }
+                    } },
+                    { disposed || chatGptAuthRequest !== request }
                 )
                 updateUiState {
-                    chatGptAuthState = newState
-                    settingsFeedback = "已登录 ChatGPT（${newState.displayAccount()}），正在拉取可用模型..."
-                    settingsFeedbackTone = StatusTone.SUCCESS
-                }
-                val models = runCatching {
-                    modelCatalog.fetchModels(
-                        AiSettings(
-                            providerId = ApiProvider.CHATGPT_SUBSCRIPTION.id,
-                            baseUrl = ApiProvider.CHATGPT_SUBSCRIPTION.defaultBaseUrl,
-                            apiKey = "",
-                            model = ApiProvider.CHATGPT_SUBSCRIPTION.defaultModel,
-                            systemPrompt = "",
-                            defaultPlaylistCount = hostPreferences.defaultPlaylistCount
-                        )
-                    )
-                }.getOrDefault(emptyList())
-                if (models.isNotEmpty()) {
-                    updateUiState {
-                        availableModels = models
-                        settingsFeedback = "已登录 ChatGPT（${newState.displayAccount()}），拉取到 ${models.size} 个可用模型"
-                        settingsFeedbackTone = StatusTone.SUCCESS
+                    if (chatGptAuthRequest === request) {
+                        chatGptAuthState = newState
+                        storageWarnings = currentStorageWarnings()
+                        if (settingsRequest === request) {
+                            availableModels = emptyList()
+                            settingsFeedback = "已登录 ChatGPT（${newState.displayAccount()}），正在拉取可用模型..."
+                            settingsFeedbackTone = StatusTone.NORMAL
+                        }
                     }
-                    onModelsLoaded(models)
-                } else {
-                    setSettingsFeedback("已登录 ChatGPT（${newState.displayAccount()}）", StatusTone.SUCCESS)
                 }
-            } catch (t: Exception) {
-                setSettingsFeedback(t.message ?: t.javaClass.simpleName, StatusTone.ERROR)
+                if (!withState { !disposed && chatGptAuthRequest === request && settingsRequest === request }) return@submitAux
+                val result = presetSettings.fetchModels(
+                    AiSettings(
+                        providerId = ApiProvider.CHATGPT_SUBSCRIPTION.id,
+                        baseUrl = ApiProvider.CHATGPT_SUBSCRIPTION.defaultBaseUrl,
+                        apiKey = "",
+                        model = ApiProvider.CHATGPT_SUBSCRIPTION.defaultModel,
+                        systemPrompt = "",
+                        defaultPlaylistCount = hostPreferences.defaultPlaylistCount
+                    )
+                )
+                updateUiState {
+                    if (chatGptAuthRequest === request && settingsRequest === request) {
+                        val models = result.models
+                        if (models != null) availableModels = models
+                        settingsFeedback = when {
+                            models == null -> "已登录 ChatGPT，但模型列表读取失败：${result.feedback.text}"
+                            models.isEmpty() -> "已登录 ChatGPT，但服务未返回可用模型，可稍后重新拉取。"
+                            else -> "已登录 ChatGPT（${newState.displayAccount()}），拉取到 ${models.size} 个可用模型"
+                        }
+                        settingsFeedbackTone = if (models.isNullOrEmpty()) StatusTone.WARN else StatusTone.SUCCESS
+                        if (!models.isNullOrEmpty()) onModelsLoaded(models)
+                    }
+                }
+            } catch (error: Exception) {
+                if (error is InterruptedException) Thread.currentThread().interrupt()
+                val auth = chatGptAuthService.loadState()
+                updateUiState {
+                    if (chatGptAuthRequest === request) {
+                        chatGptAuthState = auth
+                        if (settingsRequest === request) {
+                            settingsFeedback = error.message ?: "ChatGPT 登录失败"
+                            settingsFeedbackTone = StatusTone.ERROR
+                            storageWarnings = currentStorageWarnings()
+                        }
+                    }
+                }
             } finally {
-                updateUiState { chatGptAuthBusy = false }
+                updateUiState {
+                    if (chatGptAuthRequest === request) {
+                        chatGptAuthRequest = null
+                        chatGptAuthBusy = false
+                        if (settingsRequest === request) settingsRequest = null
+                    }
+                }
             }
         }
     }
 
     fun cancelChatGptSignIn() {
-        chatGptAuthService.cancelPendingSignIn()
-        updateUiState {
-            chatGptAuthBusy = false
-            settingsFeedback = "已取消 ChatGPT 登录"
-            settingsFeedbackTone = StatusTone.WARN
+        withState {
+            val request = chatGptAuthRequest ?: return
+            chatGptAuthRequest = null
+            chatGptAuthRevision++
+            chatGptAuthService.cancelPendingSignIn()
+            updateUiState {
+                chatGptAuthBusy = false
+                if (settingsRequest === request) {
+                    settingsRequest = null
+                    settingsFeedback = "已取消 ChatGPT 账号操作"
+                    settingsFeedbackTone = StatusTone.WARN
+                }
+            }
         }
     }
 
     fun signOutChatGpt() {
-        submitAux {
-            val cleared = chatGptAuthService.signOut(resetClientRegistration = false)
-            updateUiState {
-                chatGptAuthState = cleared
-                availableModels = emptyList()
-                settingsFeedback = "已退出 ChatGPT 订阅账号登录"
-                settingsFeedbackTone = StatusTone.NORMAL
+        val request = withState {
+            if (disposed) return
+            chatGptAuthService.cancelPendingSignIn()
+            Any().also {
+                chatGptAuthRequest = it
+                chatGptAuthRevision++
+                updateUiState {
+                    invalidateSettingsRequest()
+                    settingsRequest = it
+                    chatGptAuthBusy = true
+                    settingsFeedback = "正在退出 ChatGPT 订阅账号..."
+                    availableModels = emptyList()
+                    settingsFeedbackTone = StatusTone.NORMAL
+                }
+            }
+        }
+        submitAux(onRejected = {
+            if (chatGptAuthRequest === request) {
+                chatGptAuthRequest = null
+                chatGptAuthBusy = false
+                if (settingsRequest === request) {
+                    settingsRequest = null
+                    settingsFeedback = "后台任务已满，尚未退出账号，请稍后重试。"
+                    settingsFeedbackTone = StatusTone.WARN
+                }
+            }
+        }) {
+            try {
+                val cleared = chatGptAuthService.signOut(isCancelled = { disposed || chatGptAuthRequest !== request })
+                updateUiState {
+                    if (chatGptAuthRequest === request) {
+                        chatGptAuthState = cleared
+                        if (settingsRequest === request) {
+                            availableModels = emptyList()
+                            settingsFeedback = "已退出 ChatGPT 订阅账号登录"
+                            settingsFeedbackTone = StatusTone.NORMAL
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                if (error is InterruptedException) Thread.currentThread().interrupt()
+                val auth = chatGptAuthService.loadState()
+                updateUiState {
+                    if (chatGptAuthRequest === request) {
+                        chatGptAuthState = auth
+                        if (settingsRequest === request) {
+                            settingsFeedback = "退出账号未能保存，请检查本地存储后重试；重启可能恢复旧登录状态。"
+                            settingsFeedbackTone = StatusTone.ERROR
+                            storageWarnings = currentStorageWarnings()
+                        }
+                    }
+                }
+            } finally {
+                updateUiState {
+                    if (chatGptAuthRequest === request) {
+                        chatGptAuthRequest = null
+                        chatGptAuthBusy = false
+                        if (settingsRequest === request) settingsRequest = null
+                    }
+                }
             }
         }
     }
@@ -640,9 +774,30 @@ class EmbeddedUiController internal constructor(
             events = { request ->
                 ConversationEvents(
                     onStatus = { status -> projectRequest(request) { setStatus(status, StatusTone.NORMAL) } },
-                    onDelta = { delta -> projectRequest(request) { stream.appendContent(delta); flushStreamingBubble() } },
-                    onReasoningDelta = { delta -> projectRequest(request) { stream.appendReasoning(delta); flushStreamingBubble() } },
-                    onActivity = { activity -> projectRequest(request) { stream.appendActivity(activity); flushStreamingBubble(force = true) } }
+                    onDelta = { delta ->
+                        projectRequest(request) {
+                            stream.appendContent(delta)
+                            flushStreamingBubble()
+                        }
+                    },
+                    onReasoningDelta = { delta ->
+                        projectRequest(request) {
+                            stream.appendReasoning(delta)
+                            flushStreamingBubble()
+                        }
+                    },
+                    onActivity = { activity ->
+                        projectRequest(request) {
+                            stream.appendActivity(activity)
+                            flushStreamingBubble(force = true)
+                        }
+                    },
+                    onDraft = { delta ->
+                        projectRequest(request) {
+                            stream.appendDraft(delta)
+                            flushStreamingBubble()
+                        }
+                    }
                 )
             },
             onStarted = { request ->
@@ -1210,6 +1365,7 @@ class EmbeddedUiController internal constructor(
     }
 
     private fun reloadPresetsAndLibraryMeta(expectedRevision: Long) {
+        loadPersonalPreferences()
         val prefs = hostPrefsLoader()
         val loaded = dataStore.loadPresets(legacySeedLoader)
         val count = libraryService.getCachedCount()
@@ -1226,24 +1382,70 @@ class EmbeddedUiController internal constructor(
     }
 
     private fun currentStorageWarnings(): List<String> =
-        dataStore.storageWarnings() + listOfNotNull(chatGptAuthService.storageWarning(), sessionSaveWarning)
+        dataStore.storageWarnings() + listOfNotNull(chatGptAuthService.storageWarning(), sessionSaveWarning,
+            tools.personalPreferences.warning())
 
-    private fun persistPresets(state: PresetsState) {
-        runCatching { dataStore.savePresets(state) }.onSuccess {
+    private fun loadPersonalPreferences() {
+        try {
+            val rules = tools.personalPreferences.load()
+            updateUiState {
+                personalRules = rules
+                personalPreferencesReady = true
+            }
+        } catch (error: InvalidToolCall) {
+            updateUiState {
+                personalPreferencesReady = false
+                personalPreferencesFeedback = error.message.orEmpty()
+            }
+        }
+    }
+
+    internal fun savePersonalPreferences(expected: List<String>, text: String, onComplete: (Boolean) -> Unit = {}) {
+        withState {
+            if (disposed || personalPreferencesBusy || !personalPreferencesReady) return
+            updateUiState {
+                personalPreferencesBusy = true
+                personalPreferencesFeedback = "正在保存…"
+            }
+            ioExecutor.submit {
+                val result = try {
+                    Result.success(tools.personalPreferences.replace(expected, text.lines()))
+                } catch (error: Exception) {
+                    if (error !is InvalidToolCall && error !is java.io.IOException && error !is SecurityException && error !is IllegalStateException) throw error
+                    AuraLog.warn("保存个人偏好失败（${error.javaClass.simpleName}）")
+                    Result.failure(error)
+                }
+                updateUiState {
+                    personalPreferencesBusy = false
+                    result.onSuccess { personalRules = it }
+                    personalPreferencesFeedback = if (result.isSuccess) "本地记忆已保存，将用于之后的对话。"
+                        else (result.exceptionOrNull() as? InvalidToolCall)?.message ?: "本地记忆未能保存，请检查文件权限与磁盘状态。"
+                    storageWarnings = currentStorageWarnings()
+                    onComplete(result.isSuccess)
+                }
+            }
+        }
+    }
+
+    private fun persistPresets(state: PresetsState, feedbackOwner: Any) {
+        presetSettings.persist(state).onSuccess {
             updateUiState {
                 storageWarnings = currentStorageWarnings()
-                if (presetsState == state) {
+                if (presetsState == state && presetSaveFeedback === feedbackOwner) {
                     settingsFeedback = "预设已保存"
                     settingsFeedbackTone = StatusTone.SUCCESS
                 }
             }
         }.onFailure { error ->
-            AuraLog.warn("保存预设失败，保留当前内存设置与原文件", error)
+            AuraLog.warn("保存预设失败，保留当前内存设置与原文件（${error.javaClass.simpleName}）")
             updateUiState {
                 storageWarnings = (currentStorageWarnings() + "预设未能保存；当前设置仅在本次运行有效。${error.message.orEmpty()}").distinct()
                 settingsFeedback = storageWarnings.joinToString("\n")
                 settingsFeedbackTone = StatusTone.ERROR
-                if (!isBusy) { statusText = "配置未能保存，请打开设置查看恢复提示"; statusTone = StatusTone.ERROR }
+                if (!isBusy) {
+                    statusText = "配置未能保存，请打开设置查看恢复提示"
+                    statusTone = StatusTone.ERROR
+                }
             }
         }
     }
@@ -1317,6 +1519,38 @@ class EmbeddedUiController internal constructor(
         }
     }
 
+    internal fun reviseMetadataAction(messageId: Long, actionId: String, edits: List<MetadataEdit>, onComplete: (String?) -> Unit) {
+        val sessionId = withState {
+            if (messages.none { it.id == messageId && it.pendingActions.any { action -> action.id == actionId } }) return
+            activeSessionId
+        }
+        submitAux(onRejected = { onComplete("后台任务已满，请稍后再试。") }) {
+            val result = tools.reviseMetadataAction(actionId, edits)
+            withState {
+                val replacement = result.pendingAction
+                if (replacement != null) {
+                    updateUiState {
+                        if (activeSessionId == sessionId) {
+                            messages.indices.forEach { index ->
+                                val msg = messages[index]
+                                if (msg.pendingActions.any { it.id == actionId }) messages[index] = msg.copy(
+                                    pendingActions = msg.pendingActions.map { if (it.id == actionId) replacement else it })
+                            }
+                        }
+                        chatSessionsState = chatSessionsState.copy(sessions = chatSessionsState.sessions.map { session ->
+                            if (session.id != sessionId) session else session.copy(displayMessages = session.displayMessages.map { msg ->
+                                msg.copy(pendingActions = msg.pendingActions.map { if (it.id == actionId) replacement else it })
+                            })
+                        })
+                    }
+                    if (activeSessionId == sessionId) persistActiveSessionAsync(conversations.exportHistory(), snapshotDisplayMessagesLocked())
+                    else saveSessionsAsync(chatSessionsState)
+                }
+                updateUiState { onComplete(if (result.ok) null else result.message) }
+            }
+        }
+    }
+
     private fun projectTimerCompletion(completion: TimerCompletion) = withState {
         if (disposed) return@withState
         // 延迟写入也可能替换封面；到期后让页面重新向宿主读取缩略图。
@@ -1344,6 +1578,8 @@ class EmbeddedUiController internal constructor(
     private fun projectActionState(action: PendingHostAction) = withState {
         if (conversations.isClosed) return@withState
         val current = tools.actionService.find(action.id) ?: action
+        if (current.toolName == "personal_preferences" && current.status == PendingHostActionStatus.EXECUTED)
+            updateUiState { personalRules = tools.personalPreferences.snapshot() }
         if (current.toolName == "track_cover" && current.status in setOf(PendingHostActionStatus.EXECUTED,
                 PendingHostActionStatus.FAILED, PendingHostActionStatus.UNKNOWN)) updateUiState { artworkRevision++ }
         val visible = messages.any { it.pendingActions.any { pending -> pending.id == action.id } }
@@ -1390,7 +1626,7 @@ class EmbeddedUiController internal constructor(
 
     /** 供 LocalBridgeServer 直接调用工具、查询状态或复用当前预设执行对话。 */
     internal fun toolRegistry(): AuraToolRegistry = withState {
-        tools.forSnapshot(libraryService.snapshot(), autoListLoop = hostPreferences.autoSwitchToListLoop)
+        tools.forSnapshot(libraryService.snapshot())
     }
 
     internal fun activeSettingsForBridge(): AiSettings = currentEffectiveSettings()
@@ -1406,7 +1642,11 @@ class EmbeddedUiController internal constructor(
                 conversations.cancel(handle)
                 if (displayedRequest === handle.request) {
                     displayedRequest = null
-                    updateUiState { isBusy = false; statusText = "请求已取消"; statusTone = StatusTone.WARN }
+                    updateUiState {
+                        isBusy = false
+                        statusText = "请求已取消"
+                        statusTone = StatusTone.WARN
+                    }
                 }
             }
             Thread.currentThread().interrupt()

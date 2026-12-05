@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -130,7 +129,7 @@ internal fun WelcomeEmptyState(
                 listOf(track.artist.ifBlank { "未知歌手" }, track.album).filter { it.isNotBlank() }.joinToString(" · ")
             } else if (hasPermission && trackCount > 0) {
                 "Aura 已连接本地曲库（$trackCount 首），可直接聊音乐或智能生成临时歌单开播"
-            } else {
+        } else {
                 "Aura 可结合本地曲库与当前播放歌曲，为你分析品味或智能生成临时歌单开播"
             }
             BasicText(
@@ -264,6 +263,8 @@ internal fun ChatBubble(
     onRegenerate: () -> Unit = {},
     onEditAndResend: (String) -> Unit = {},
     onDelete: () -> Unit = {},
+    onQuote: ((String, String) -> Unit)? = null,
+    quoteNumbers: List<Int> = emptyList(),
     onPlayPlaylist: (PersistedPlaylistCard, Int) -> Unit,
     onAppendPlaylist: (PersistedPlaylistCard) -> Unit = {},
     onSaveNativePlaylist: (PersistedPlaylistCard) -> Unit = {},
@@ -271,6 +272,7 @@ internal fun ChatBubble(
     onRemoveTrack: (Long, Int) -> Unit = { _, _ -> },
     onConfirmPendingAction: (Long, String) -> Unit = { _, _ -> },
     onCancelPendingAction: (Long, String) -> Unit = { _, _ -> },
+    onReviseMetadataAction: ((Long, String, List<MetadataEdit>, (String?) -> Unit) -> Unit)? = null,
     artworkLoader: MusicArtworkLoader? = null
 ) {
     if (msg.role == "user") {
@@ -368,6 +370,7 @@ internal fun ChatBubble(
                         Spacer(Modifier.size(8.dp))
                         val canSubmit = draftText.isNotBlank()
                         SoftTagButton(
+                            fontFamily = palette.fontFamily,
                             text = "发送",
                             bg = if (canSubmit) palette.accent else palette.accent.copy(alpha = 0.35f),
                             fg = Color.White,
@@ -390,15 +393,17 @@ internal fun ChatBubble(
                         .background(neutralBubbleBg)
                         .padding(horizontal = 15.dp, vertical = 10.dp)
                 ) {
-                    BasicText(
-                        text = msg.content,
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = palette.textPrimary,
-                            fontSize = 14.sp,
-                            lineHeight = 22.sp
+                    ChatSelectionContainer(palette, onQuote) {
+                        BasicText(
+                            text = msg.content,
+                            style = TextStyle(
+                                fontFamily = palette.fontFamily,
+                                color = palette.textPrimary,
+                                fontSize = 14.sp,
+                                lineHeight = 22.sp
+                            )
                         )
-                    )
+                    }
                 }
 
                 // 固定高度操作行，悬停时平滑呈现 时间 · 复制 · 编辑，零抖动
@@ -409,6 +414,7 @@ internal fun ChatBubble(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    QuoteSourceMarkers(quoteNumbers, palette)
                     if (showActions) {
                         if (timeText.isNotEmpty()) {
                             BasicText(
@@ -527,6 +533,7 @@ internal fun ChatBubble(
                     fontWeight = FontWeight.SemiBold
                 )
             )
+            QuoteSourceMarkers(quoteNumbers, palette)
         }
 
         if (msg.role == "assistant" && (msg.reasoning.isNotBlank() || msg.activities.isNotEmpty())) {
@@ -545,18 +552,20 @@ internal fun ChatBubble(
         if (msg.content.isNotBlank()) {
             Spacer(Modifier.height(7.dp))
             if (msg.role == "assistant") {
-                MarkdownContent(raw = msg.content, palette = palette)
+                ChatSelectionContainer(palette, onQuote) { MarkdownContent(raw = msg.content, palette = palette) }
             } else {
-                BasicText(
-                    text = AnnotatedString(msg.content),
-                    modifier = Modifier.fillMaxWidth(),
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 23.sp
+                ChatSelectionContainer(palette, onQuote) {
+                    BasicText(
+                        text = AnnotatedString(msg.content),
+                        modifier = Modifier.fillMaxWidth(),
+                        style = TextStyle(
+                            fontFamily = palette.fontFamily,
+                            color = palette.textPrimary,
+                            fontSize = 14.sp,
+                            lineHeight = 23.sp
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -564,6 +573,7 @@ internal fun ChatBubble(
             Spacer(Modifier.height(12.dp))
             PlaylistActionBanner(
                 card = card,
+                messageId = msg.id,
                 palette = palette,
                 artworkLoader = artworkLoader,
                 onPlayAt = { idx -> onPlayPlaylist(card, idx) },
@@ -585,7 +595,10 @@ internal fun ChatBubble(
                         action = pending,
                         palette = palette,
                         onConfirm = { onConfirmPendingAction(msg.id, pending.id) },
-                        onCancel = { onCancelPendingAction(msg.id, pending.id) }
+                        onCancel = { onCancelPendingAction(msg.id, pending.id) },
+                        onReviseMetadata = onReviseMetadataAction?.let { revise ->
+                            { edits, complete -> revise(msg.id, pending.id, edits, complete) }
+                        }
                     )
                 }
             }
@@ -678,13 +691,15 @@ internal fun PendingHostActionCard(
     action: PendingHostAction,
     palette: SpwPalette,
     onConfirm: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onReviseMetadata: ((List<MetadataEdit>, (String?) -> Unit) -> Unit)? = null
 ) {
     val metadata = action.toolName == "edit_track_metadata" || action.metadataPreview.isNotEmpty()
     val reviewed = action.reviewDetails.isNotBlank() || action.coverPreview.isNotBlank()
     val collapsible = metadata || reviewed
     var expanded by remember(action.id) { mutableStateOf(false) }
     var showPaths by remember(action.id) { mutableStateOf(false) }
+    var editingMetadata by remember(action.id) { mutableStateOf(false) }
     val headerInteraction = remember(action.id) { MutableInteractionSource() }
     val borderColor = when (action.status) {
         PendingHostActionStatus.PENDING -> palette.warn.copy(alpha = 0.45f)
@@ -713,7 +728,7 @@ internal fun PendingHostActionCard(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().then(if (collapsible)
+            modifier = Modifier.fillMaxWidth().then(if (collapsible && !editingMetadata)
                 Modifier.clickable(interactionSource = headerInteraction, indication = null) { expanded = !expanded } else Modifier),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -776,7 +791,7 @@ internal fun PendingHostActionCard(
             exit = shrinkVertically(auraTween(130)) + fadeOut(auraTween(110))) {
             Column(Modifier.fillMaxWidth().heightIn(max = ChatTrackListMaxHeight).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SelectionContainer { BasicText(action.summary, style = TextStyle(fontFamily = palette.fontFamily,
+                ChatSelectionContainer(palette) { BasicText(action.summary, style = TextStyle(fontFamily = palette.fontFamily,
                     color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)) }
                 if (action.coverPreview.isNotBlank()) {
                     val artwork = remember(action.coverPreview) { runCatching {
@@ -784,9 +799,9 @@ internal fun PendingHostActionCard(
                     }.getOrNull() }
                     artwork?.let { androidx.compose.foundation.Image(it, "封面预览", Modifier.size(192.dp), contentScale = ContentScale.Fit) }
                 }
-                SelectionContainer { BasicText(action.reviewDetails, style = TextStyle(fontFamily = palette.fontFamily,
+                ChatSelectionContainer(palette) { BasicText(action.reviewDetails, style = TextStyle(fontFamily = palette.fontFamily,
                     color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)) }
-                if (action.resultMessage.isNotBlank()) SelectionContainer { BasicText(action.resultMessage,
+                if (action.resultMessage.isNotBlank()) ChatSelectionContainer(palette) { BasicText(action.resultMessage,
                     style = TextStyle(fontFamily = palette.fontFamily, color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)) }
             }
         }
@@ -801,17 +816,17 @@ internal fun PendingHostActionCard(
                 style = TextStyle(fontFamily = palette.fontFamily, color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp))
             if (result?.refreshMessage?.isNotBlank() == true) BasicText("曲库刷新未完成，展开查看详情。",
                 style = TextStyle(fontFamily = palette.fontFamily, color = palette.warn, fontSize = 12.sp))
-            AnimatedVisibility(visibleState = auraVisibilityState(expanded),
+            AnimatedVisibility(visibleState = auraVisibilityState(expanded && !editingMetadata),
                 enter = fadeIn(auraTween(140)) + expandVertically(auraTween(160)),
                 exit = shrinkVertically(auraTween(130)) + fadeOut(auraTween(110))) {
                 Column(Modifier.fillMaxWidth().heightIn(max = ChatTrackListMaxHeight).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (action.metadataPreview.isEmpty()) {
-                        SelectionContainer { BasicText(action.summary, style = TextStyle(fontFamily = palette.fontFamily,
+                        ChatSelectionContainer(palette) { BasicText(action.summary, style = TextStyle(fontFamily = palette.fontFamily,
                             color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)) }
                     } else {
                         GhostButton(if (showPaths) "隐藏文件路径" else "显示文件路径", palette, onClick = { showPaths = !showPaths })
-                        SelectionContainer {
+                        ChatSelectionContainer(palette) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 action.metadataPreview.forEach { track ->
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -844,7 +859,7 @@ internal fun PendingHostActionCard(
                     }
                     val resultDetail = result?.refreshMessage ?: action.resultMessage
                         .takeUnless { action.status == PendingHostActionStatus.EXECUTED }.orEmpty()
-                    if (resultDetail.isNotBlank()) SelectionContainer {
+                    if (resultDetail.isNotBlank()) ChatSelectionContainer(palette) {
                         BasicText(resultDetail, style = TextStyle(fontFamily = palette.fontFamily,
                             color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp))
                     }
@@ -856,12 +871,16 @@ internal fun PendingHostActionCard(
                 style = TextStyle(fontFamily = palette.fontFamily, color = palette.textMuted, fontSize = 11.sp, lineHeight = 16.sp))
         }
 
-        if (action.status == PendingHostActionStatus.PENDING) {
+        if (action.status == PendingHostActionStatus.PENDING && editingMetadata && onReviseMetadata != null) {
+            MetadataPreviewEditor(action.metadataPreview, palette, onReviseMetadata, onCancel = { editingMetadata = false })
+        }
+        if (action.status == PendingHostActionStatus.PENDING && !editingMetadata) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SoftTagButton(
+                    fontFamily = palette.fontFamily,
                     text = "确认执行",
                     bg = palette.error,
                     fg = Color.White,
@@ -869,6 +888,11 @@ internal fun PendingHostActionCard(
                     onClick = onConfirm
                 )
                 GhostButton("取消", palette, onClick = onCancel)
+                if (action.metadataPreview.isNotEmpty() && onReviseMetadata != null)
+                    GhostButton("修改预览", palette, onClick = {
+                        expanded = false
+                        editingMetadata = true
+                    })
             }
         }
     }

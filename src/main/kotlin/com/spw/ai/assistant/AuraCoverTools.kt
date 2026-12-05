@@ -25,8 +25,9 @@ internal class AuraCoverTools(
         val entries = AuraLibraryMaintenance.selected(args, snapshot)
         requireCall(entries.size in 1..20, "一次预览或写入 1–20 首歌曲的封面。")
         val source = args.getString("image_source")
-        val asset = decode(load(source))
-        val thumbnail = thumbnail(asset)
+        val preparedImage = decodeImage(load(source))
+        val asset = preparedImage.asset
+        val thumbnail = preparedImage.thumbnail
         val selection = TrackSelection(entries.map { SavedPlaylistTrack.fromMediaItem(it.item) })
         val summary = "${asset.width} × ${asset.height} · ${asset.mime} · ${asset.bytes.size} 字节\n来源：$source\nSHA-256：${asset.sha256}"
         val previewOnly = args.getString("action") == "preview"
@@ -84,7 +85,10 @@ internal class AuraCoverTools(
             return uri.scheme == "https" && uri.userInfo == null && uri.port in setOf(-1, 443) &&
                 (host.endsWith(".mzstatic.com") || host.endsWith(".music.126.net"))
         }
-        internal fun decode(bytes: ByteArray): CoverAsset {
+        private data class PreparedImage(val asset: CoverAsset, val thumbnail: String)
+        internal fun decode(bytes: ByteArray): CoverAsset = decodeImage(bytes).asset
+
+        private fun decodeImage(bytes: ByteArray): PreparedImage {
             requireCall(bytes.size in 1..MAX_IMAGE_BYTES, "封面需要 1 字节–10 MiB 的 JPEG 或 PNG。")
             javax.imageio.stream.MemoryCacheImageInputStream(ByteArrayInputStream(bytes)).use { input ->
                 val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: throw InvalidToolCall("无法读取图片，仅支持 JPEG 或 PNG。")
@@ -94,13 +98,13 @@ internal class AuraCoverTools(
                     requireCall(format in setOf("jpeg", "jpg", "png"), "封面仅支持 JPEG 或 PNG。")
                     val width = reader.getWidth(0); val height = reader.getHeight(0)
                     requireCall(width in 1..4096 && height in 1..4096 && width.toLong() * height <= 16_000_000, "封面尺寸过大，最长边不超过 4096，像素不超过 1600 万。")
-                    reader.read(0) ?: throw InvalidToolCall("图片内容不完整。")
-                    return CoverAsset(bytes.copyOf(), if (format == "png") "image/png" else "image/jpeg", width, height, digest(bytes))
+                    val image = reader.read(0) ?: throw InvalidToolCall("图片内容不完整。")
+                    val asset = CoverAsset(bytes.copyOf(), if (format == "png") "image/png" else "image/jpeg", width, height, digest(bytes))
+                    return PreparedImage(asset, thumbnail(image))
                 } finally { reader.dispose() }
             }
         }
-        private fun thumbnail(asset: CoverAsset): String {
-            val image = ImageIO.read(ByteArrayInputStream(asset.bytes))
+        private fun thumbnail(image: java.awt.image.BufferedImage): String {
             val scale = 256.0 / maxOf(image.width, image.height)
             val target = java.awt.image.BufferedImage(maxOf(1, (image.width * scale).toInt()), maxOf(1, (image.height * scale).toInt()), java.awt.image.BufferedImage.TYPE_INT_ARGB)
             val graphics = target.createGraphics()

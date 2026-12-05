@@ -53,6 +53,8 @@ class OpenAiClientTest {
                     .put("reasoning_content", "先核实真实歌曲。")
                     .put("tool_calls", org.json.JSONArray().put(JSONObject().put("id", "c1").put("type", "function")
                         .put("function", JSONObject().put("name", "search_tracks").put("arguments", "{}")))),
+                JSONObject().put("content", "就绪。"),
+                JSONObject().put("content", ""),
                 JSONObject().put("content", "查完了。")
             )
             val replies = bodies.map { message -> if (contentType == "application/json")
@@ -71,7 +73,7 @@ class OpenAiClientTest {
                     return Result.success("paused")
                 }
             }
-            val client = OpenAiClient(LibraryService({ true }, { emptyList() }), hostActions = host)
+            val client = OpenAiClient(testLibrary({ true }, { emptyList() }), hostActions = host)
             val deltas = mutableListOf<String>()
             val activities = mutableListOf<ConversationActivity>()
             try {
@@ -87,7 +89,8 @@ class OpenAiClientTest {
                 assertEquals(listOf("search_tracks", "search_tracks"), activities.filter { it.toolName.isNotEmpty() }.map { it.toolName })
                 assertEquals(0, writes)
                 val messages = requests.last().getJSONArray("messages")
-                val assistant = (0 until messages.length()).map { messages.getJSONObject(it) }.single { it.optString("role") == "assistant" }
+                val assistant = (0 until messages.length()).map { messages.getJSONObject(it) }
+                    .single { it.optString("role") == "assistant" && it.has("tool_calls") }
                 assertEquals("先核实真实歌曲。", assistant.getString("reasoning_content"))
                 assertEquals("先查曲库。", assistant.getString("content"))
             } finally { client.toolRegistry().close() }
@@ -105,7 +108,7 @@ class OpenAiClientTest {
                 return Result.success("已暂停")
             }
         }
-        val client = OpenAiClient(LibraryService({ true }, { emptyList() }), hostActions = host)
+        val client = OpenAiClient(testLibrary({ true }, { emptyList() }), hostActions = host)
         val deltas = mutableListOf<String>()
         try {
             serveReplies("application/json", listOf(call, malformed, malformed)) { port ->
@@ -122,7 +125,7 @@ class OpenAiClientTest {
     fun `round limit explicitly disables tools and suppresses raw summary markers without losing cards`() {
         for (contentType in listOf("application/json", "text/event-stream")) {
             val media = MediaItem("Song", "Artist", "Album", "Artist", "C:/fixture/track.flac", "track", 2020, "Pop", 1, 1000L, false, true)
-            val client = OpenAiClient(LibraryService({ true }, { listOf(media) }))
+            val client = OpenAiClient(testLibrary({ true }, { listOf(media) }))
             val call = JSONObject().put("tool_calls", org.json.JSONArray().put(JSONObject().put("id", "c1").put("type", "function")
                 .put("function", JSONObject().put("name", "propose_playlist").put("arguments", """{"title":"待试听","track_indices":[1]}"""))))
             fun encode(message: JSONObject) = if (contentType == "application/json")
@@ -131,7 +134,7 @@ class OpenAiClientTest {
             val summary = JSONObject().put("content", "已生成卡片。<｜DSML｜calls>must not render")
             val deltas = mutableListOf<String>()
             try {
-                val requests = serveReplies(contentType, List(6) { encode(call) } + encode(summary)) { port ->
+                val requests = serveReplies(contentType, List(ToolPhase.MAX_ROUNDS) { encode(call) } + encode(summary)) { port ->
                     val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture", "fixture", "", 10)
                     val reply = client.complete(ConversationRequest(1, "test", "选歌", settings, emptyList()), ConversationEvents(onDelta = deltas::add)).reply
                     assertEquals("已生成卡片。\n\n$UNPARSED_TOOL_NOTICE", reply.text)
@@ -163,7 +166,7 @@ class OpenAiClientTest {
             """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"曲库。"}}""",
             """{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call1","name":"search_tracks","input":{}}}""",
             """{"type":"message_stop"}""")
-        for (rounds in listOf(1, 6)) {
+        for (rounds in listOf(1, 6, ToolPhase.MAX_ROUNDS)) {
         for ((provider, type, first) in listOf(
             Triple(ApiProvider.CUSTOM, "application/json", chatCall),
             Triple(ApiProvider.CHATGPT_SUBSCRIPTION, "text/event-stream", responseCall),
@@ -171,7 +174,7 @@ class OpenAiClientTest {
             Triple(ApiProvider.CUSTOM, "text/event-stream", chatStream),
             Triple(ApiProvider.ANTHROPIC, "text/event-stream", anthropicStream)
         )) {
-            val library = LibraryService({ true }, { emptyList() })
+            val library = testLibrary({ true }, { emptyList() })
             val registry = AuraToolRegistry(library)
             val client = OpenAiClient(library)
             val activities = mutableListOf<ConversationActivity>()
@@ -190,7 +193,12 @@ class OpenAiClientTest {
                     """{"choices":[{"delta":{"content":"do"}}]}""", """{"choices":[{"delta":{"content":"ne"}}]}""", "[DONE]")
             }
             try {
-                serveReplies(type, List(rounds) { first } + last) { port ->
+                val ready = when (provider) {
+                    ApiProvider.CHATGPT_SUBSCRIPTION -> sse("""{"type":"response.completed"}""")
+                    ApiProvider.ANTHROPIC -> if (type == "application/json") """{"content":[]}""" else sse("""{"type":"message_stop"}""")
+                    else -> if (type == "application/json") """{"choices":[{"message":{"content":""}}]}""" else sse("[DONE]")
+                }
+                serveReplies(type, List(rounds) { first } + List(if (rounds < ToolPhase.MAX_ROUNDS) 2 else 1) { ready } + last) { port ->
                     val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture", "fixture", "fixture", 10)
                     val text = when (provider) {
                         ApiProvider.CHATGPT_SUBSCRIPTION -> OpenAiResponsesRunner(LlmHttpTransport(), registry) { "fixture" }
@@ -205,7 +213,7 @@ class OpenAiClientTest {
                     assertEquals("done", text)
                 }
                 assertEquals("done", deltas.joinToString(""), "工具前说明不能先进入正文再撤回：${provider.name}")
-                assertEquals(if (rounds == 6 && type == "text/event-stream") listOf("do", "ne") else listOf("done"), deltas)
+                assertEquals(if (type == "text/event-stream") listOf("do", "ne") else listOf("done"), deltas)
                 assertEquals("activity:先查曲库。", timeline.first())
                 assertEquals("body:${deltas.last()}", timeline.last())
                 val tools = activities.filter { it.toolName.isNotEmpty() }
@@ -218,9 +226,9 @@ class OpenAiClientTest {
     }
 
     @Test
-    fun `AI album playback returns a card and uses the request list loop preference without duplicate play`() {
+    fun `AI album request returns a card without autoplay even with a legacy play now flag`() {
         val media = MediaItem("天使心", "林俊杰", "第二天堂", "林俊杰", "C:/fixture/track.flac", "track", 2004, "Pop", 2, 1000L, false, true)
-        val library = LibraryService({ true }, { listOf(media) })
+        val library = testLibrary({ true }, { listOf(media) })
         val plays = mutableListOf<Boolean>()
         val host = object : AuraHostActions by SpwAuraHostActions {
             override fun playTracks(tracks: List<SavedPlaylistTrack>, startIndex: Int, ensureListLoop: Boolean): Result<QueuePlayOutcome> {
@@ -232,14 +240,17 @@ class OpenAiClientTest {
         }
         val client = OpenAiClient(library, hostActions = host)
         val first = """{"choices":[{"message":{"tool_calls":[{"id":"call1","type":"function","function":{"name":"propose_playlist","arguments":"{\"title\":\"第二天堂\",\"track_indices\":[1],\"play_now\":true}"}}]}}]}"""
-        val last = """{"choices":[{"message":{"content":"已开始播放。"}}]}"""
+        val last = """{"choices":[{"message":{"content":"已生成歌单，请点击立即播放。"}}]}"""
         try {
-            serveReplies("application/json", listOf(first, last)) { port ->
+            for (autoLoop in listOf(false, true)) {
+            serveReplies("application/json", listOf(first, """{"choices":[{"message":{"content":"ready"}}]}""", last)) { port ->
                 val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture", "fixture", "fixture", 10,
-                    autoSwitchToListLoop = false)
+                    autoSwitchToListLoop = autoLoop)
                 val reply = client.complete(ConversationRequest(1, "fixture", "播放天使心所在专辑", settings, emptyList()), ConversationEvents()).reply
                 assertEquals("第二天堂", reply.proposal!!.title)
-                assertEquals(listOf(false), plays)
+                assertTrue(plays.isEmpty(), "生成卡片不能启动播放，与列表循环偏好无关")
+                assertEquals("已生成歌单，请点击立即播放。", reply.text)
+            }
             }
         } finally { client.toolRegistry().close() }
     }
@@ -281,7 +292,7 @@ class OpenAiClientTest {
             Triple(ApiProvider.ANTHROPIC, "text/event-stream", anthropicStreamCall))
         for ((provider, contentType, firstReply) in cases) {
             var scanCalls = 0
-            val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() })
+            val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() })
             val host = object : AuraHostActions by SpwAuraHostActions {
                 override fun triggerLibraryScan(rebuild: Boolean): Result<String> { scanCalls++; return Result.success("scanned") }
             }
@@ -293,7 +304,7 @@ class OpenAiClientTest {
                         .put("content_block", JSONObject().put("type", "text").put("text", "done"))) + event(JSONObject().put("type", "message_stop"))
                 else -> """{"choices":[{"message":{"content":"done"}}]}"""
             }
-            val bodies = serveReplies(contentType, listOf(firstReply, finalReply)) { port ->
+            val bodies = serveReplies(contentType, listOf(firstReply, finalReply, finalReply)) { port ->
                 // 固定厂商预设会选官方地址；直接测试既有 Runner，并显式传入本地自定义设置。
                 val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:$port/v1", "fixture-key", "fixture", "fixture", 10)
                 val text = when (provider) {
@@ -363,7 +374,7 @@ class OpenAiClientTest {
                         flush()
                     }
                     body
-                } }
+                } }.also { server.close() }
             }
             request(server.localPort)
             received.get(5, TimeUnit.SECONDS)
@@ -374,7 +385,7 @@ class OpenAiClientTest {
         ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 5000
             val received = CompletableFuture.supplyAsync {
-                (0 until 4).map { index ->
+                (0 until 6).map { index ->
                     server.accept().use { socket ->
                         socket.soTimeout = 5000
                         val input = socket.getInputStream().buffered()
@@ -389,8 +400,8 @@ class OpenAiClientTest {
                         val length = headers.toString(Charsets.US_ASCII).lineSequence()
                             .first { it.startsWith("Content-Length:", ignoreCase = true) }.substringAfter(':').trim().toInt()
                         val body = JSONObject(String(input.readNBytes(length), Charsets.UTF_8))
-                        val status = if (index == 2) "400 Bad Request" else "200 OK"
-                        val reply = if (index == 2) """{"error":{"message":"tools unsupported"}}"""
+                        val status = if (index == 4) "400 Bad Request" else "200 OK"
+                        val reply = if (index == 4) """{"error":{"message":"tools unsupported"}}"""
                             else """{"choices":[{"message":{"content":"reply"}}]}"""
                         val bytes = reply.toByteArray(Charsets.UTF_8)
                         socket.getOutputStream().apply {
@@ -402,7 +413,7 @@ class OpenAiClientTest {
                     }
                 }
             }
-            val library = LibraryService(permissionChecker = { true }, tracksLoader = { emptyList() },
+            val library = testLibrary(permissionChecker = { true }, tracksLoader = { emptyList() },
                 currentMediaProvider = { null }, isPlayingProvider = { false })
             val client = OpenAiClient(library)
             val settings = AiSettings(ApiProvider.CUSTOM.id, "http://127.0.0.1:${server.localPort}/v1", "", "fixture", "fixture", 10)
@@ -422,18 +433,21 @@ class OpenAiClientTest {
             val bodies = received.get(5, TimeUnit.SECONDS)
             fun historyAt(index: Int): List<String> {
                 val messages = bodies[index].getJSONArray("messages")
-                return (1 until messages.length()).map { messages.getJSONObject(it).getString("content") }
+                return (0 until messages.length()).map { messages.getJSONObject(it) }
+                    .filter { it.getString("role") != "system" }.map { it.getString("content") }
             }
             assertEquals(listOf("old question", "old answer", "first question"), historyAt(0))
-            assertEquals(listOf("new session"), historyAt(1))
+            assertEquals(historyAt(0), historyAt(1))
+            assertEquals(listOf("new session"), historyAt(2))
             assertEquals(historyAt(2), historyAt(3))
-            assertFalse(bodies[3].has("tools"))
+            assertEquals(historyAt(4), historyAt(5))
+            assertFalse(bodies[5].has("tools"))
         }
     }
 
     @Test
     fun `resolveEndpoint normalizes trailing slash and completions suffix`() {
-        val client = OpenAiClient(LibraryService({ true }, { emptyList() }))
+        val client = OpenAiClient(testLibrary({ true }, { emptyList() }))
         assertEquals(
             "https://api.openai.com/v1/chat/completions",
             client.resolveEndpoint("https://api.openai.com/v1")
@@ -458,7 +472,7 @@ class OpenAiClientTest {
 
     @Test
     fun `parseModelIds supports both OpenAI data array and Ollama models array`() {
-        val client = OpenAiClient(LibraryService({ true }, { emptyList() }))
+        val client = OpenAiClient(testLibrary({ true }, { emptyList() }))
         val openaiJson = """{"data":[{"id":"gpt-4o-mini"},{"id":"gpt-4o"},{"id":"gpt-4o-mini"}]}"""
         assertEquals(listOf("gpt-4o", "gpt-4o-mini"), client.parseModelIds(openaiJson))
 
@@ -544,7 +558,7 @@ class OpenAiClientTest {
 
     @Test
     fun `parseFallbackProposal extracts track indices from reply text`() {
-        val service = LibraryService(
+        val service = testLibrary(
             permissionChecker = { true },
             tracksLoader = {
                 listOf(

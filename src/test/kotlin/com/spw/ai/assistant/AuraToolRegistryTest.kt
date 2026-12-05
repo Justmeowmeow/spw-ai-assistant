@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 
 class AuraToolRegistryTest {
     @Test
-    fun `timer can defer playable playlists with frozen tracks start index and playback preference`() {
+    fun `timer generates a card with frozen tracks without starting playback even with legacy flags`() {
         TimerFixture().use { f ->
             val library = sampleLibrary().apply { ensureLoaded() }
             val played = mutableListOf<Triple<List<String>, Int, Boolean>>()
@@ -22,7 +22,7 @@ class AuraToolRegistryTest {
                     return Result.success(QueuePlayOutcome(tracks.size))
                 }
             }
-            val registry = AuraToolRegistry(library, host, f.actions, f.timer).forSnapshot(library.snapshot(), autoListLoop = false)
+            val registry = AuraToolRegistry(library, host, f.actions, f.timer).forSnapshot(library.snapshot())
             val args = JSONObject().put("track_indices", JSONArray(listOf(2, 1))).put("play_now", true).put("start_index", 1)
             val completions = mutableListOf<TimerCompletion>()
             registry.observeTimer(completions::add).use {
@@ -31,15 +31,15 @@ class AuraToolRegistryTest {
                 assertTrue(played.isEmpty())
                 args.put("track_indices", JSONArray(listOf(3)))
                 f.fire(0)
-                assertEquals(Triple(listOf("2", "1"), 1, false), played.single())
+                assertTrue(played.isEmpty(), "定时生成卡片不能起播")
                 assertEquals("succeeded", completions.single().task.status)
-                assertNotNull(completions.single().result.proposal)
+                assertEquals(listOf("2", "1"), completions.single().result.proposal!!.tracks.map { it.item.id })
             }
         }
     }
 
     @Test
-    fun `playlist proposal optionally plays once with requested order index and list loop preference`() {
+    fun `playlist proposal never starts playback including legacy play now arguments`() {
         val library = sampleLibrary().apply { ensureLoaded() }
         val played = mutableListOf<Triple<List<String>, Int, Boolean>>()
         val host = object : AuraHostActions by SpwAuraHostActions {
@@ -57,19 +57,21 @@ class AuraToolRegistryTest {
             val result = root.executeDirect("propose_playlist", args)
             assertTrue(result.ok)
             assertEquals(listOf("2", "1"), result.proposal!!.tracks.map { it.item.id })
-            assertEquals(Triple(listOf("2", "1"), 1, true), played.single())
-            assertTrue(result.message.contains("切换为列表循环"))
-            val noLoop = root.forSnapshot(library.snapshot(), autoListLoop = false).executeDirect("propose_playlist", args)
-            assertTrue(noLoop.ok)
-            assertFalse(played.last().third)
-            assertFalse(root.executeDirect("propose_playlist", args.put("start_index", 2)).ok)
-            assertFalse(root.executeDirect("propose_playlist", args.put("start_index", 0).put("play_now", false)).ok)
-            assertEquals(2, played.size)
+            assertTrue(played.isEmpty(), "旧客户端传入 play_now=true 也不能起播")
+            assertTrue(result.message.contains("尚未播放"))
+            assertTrue(root.forSnapshot(library.snapshot()).executeDirect("propose_playlist", args).ok)
+            assertFalse(AuraToolSchemas.writesHost("propose_playlist", args))
+            val schemas = root.buildChatCompletionToolsSchema()
+            val properties = (0 until schemas.length()).map { schemas.getJSONObject(it).getJSONObject("function") }
+                .single { it.getString("name") == "propose_playlist" }.getJSONObject("parameters").getJSONObject("properties")
+            assertFalse(properties.has("play_now"))
+            assertFalse(properties.has("start_index"))
+            assertTrue(played.isEmpty())
         } finally { root.close() }
     }
 
     @Test
-    fun `playable playlist retains its card on unknown playback and uses the shared mutation lock`() {
+    fun `playlist generation remains read only while another host mutation is running`() {
         val library = sampleLibrary().apply { ensureLoaded() }
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
@@ -92,14 +94,11 @@ class AuraToolRegistryTest {
                 registry.executeDirect("propose_playlist", JSONObject().put("track_indices", JSONArray(listOf(1, 2))).put("play_now", true))
             }
             assertTrue(attempted.await(3, java.util.concurrent.TimeUnit.SECONDS))
-            assertFalse(future.isDone)
-            assertEquals(0, calls.get())
-            release.countDown()
             val result = future.get(3, java.util.concurrent.TimeUnit.SECONDS)
-            assertFalse(result.ok)
-            assertTrue(result.outcomeUnknown)
+            assertTrue(result.ok)
+            assertFalse(result.outcomeUnknown)
             assertNotNull(result.proposal)
-            assertEquals(1, calls.get())
+            assertEquals(0, calls.get())
         } finally { release.countDown(); blocking.get(3, java.util.concurrent.TimeUnit.SECONDS); registry.close() }
     }
 
@@ -193,10 +192,10 @@ class AuraToolRegistryTest {
         )
         val behaviorSnapshot = HostBehaviorSnapshot(
             byId = behaviors.associateBy { it.trackId },
-            byNormalizedPath = behaviors.associateBy { SpwHostDataBridge.normalizePathKey(it.path) },
+            byNormalizedPath = behaviors.associateBy { PathRules.normalizePathKey(it.path) },
             hasListenTableData = true
         )
-        return LibraryService(
+        return testLibrary(
             permissionChecker = { true },
             tracksLoader = { tracks },
             currentMediaProvider = { tracks.first() },
@@ -245,7 +244,7 @@ class AuraToolRegistryTest {
                 "edit_track_metadata",
                 "get_metadata_genres",
                 "search_metadata_candidates", "remove_library_tracks", "trash_track_files", "audit_library",
-                "organize_track_files", "manage_playlist_content", "track_cover"
+                "organize_track_files", "manage_playlist_content", "track_cover", "personal_preferences"
             ),
             names
         )
@@ -253,7 +252,7 @@ class AuraToolRegistryTest {
 
     @Test
     fun `timer validates arguments and is shared by request snapshots without loading library`() {
-        val library = LibraryService({ false }, { error("timer must not load tracks") })
+        val library = testLibrary({ false }, { error("timer must not load tracks") })
         val registry = AuraToolRegistry(library, FakeAuraHostActions())
         try {
             for (seconds in listOf<Any>(0, -1, 86401, 1.5, "60", true, JSONObject.NULL)) {
@@ -449,7 +448,7 @@ class AuraToolRegistryTest {
             MediaItem("旋木", "王菲", "将爱", "王菲", "D:/Music/华语/王菲/旋木.flac", "2", 2003, "Pop", 2, 240_000L, true, true),
             MediaItem("七里香", "周杰伦", "七里香", "周杰伦", "D:/Music/华语/周杰伦/Live/七里香.flac", "3", 2004, "Pop", 3, 290_000L, false, true)
         )
-        val lib = LibraryService(
+        val lib = testLibrary(
             permissionChecker = { true },
             tracksLoader = { tracks },
             currentMediaProvider = { tracks.first() },
@@ -566,7 +565,7 @@ class AuraToolRegistryTest {
         var tracks = listOf(
             MediaItem("First", "Artist", "Album", "Artist", "D:/Music/A/1.flac", "1", 2000, "Pop", 1, 1000, false, true),
             MediaItem("Second", "Artist", "Album", "Artist", "D:/Music/B/2.flac", "2", 2000, "Pop", 1, 1000, false, true))
-        val library = LibraryService({ true }, { tracks }, currentMediaProvider = { tracks.first() },
+        val library = testLibrary({ true }, { tracks }, currentMediaProvider = { tracks.first() },
             lyricsProvider = { emptyList() }, lyricsPositionProvider = { 0L }).apply { ensureLoaded() }
         TimerFixture().use { f ->
             val host = FakeAuraHostActions()
@@ -588,7 +587,7 @@ class AuraToolRegistryTest {
     @Test
     fun `delayed query reads fresh library while queue positions expire on changes`() {
         var tracks = listOf(MediaItem("Before", "Artist", "Album", "Artist", "D:/Music/A/1.flac", "1", 2000, "Pop", 1, 1000, false, true))
-        val library = LibraryService({ true }, { tracks }).apply { ensureLoaded() }
+        val library = testLibrary({ true }, { tracks }).apply { ensureLoaded() }
         TimerFixture().use { f ->
             val host = FakeAuraHostActions()
             host.queue = HostQueueSnapshot("Circle", "列表循环", 0, listOf(SavedPlaylistTrack.fromMediaItem(tracks.first())))
@@ -631,10 +630,11 @@ class AuraToolRegistryTest {
         val tracks = listOf(
             MediaItem("First", "Artist", "Album", "Artist", "D:/Music/A/1.flac", "1", 2000, "Pop", 1, 1000, true, true),
             MediaItem("Second", "Artist", "Album", "Artist", "D:/Music/B/2.flac", "2", 2000, "Pop", 1, 1000, true, true))
-        val library = LibraryService({ true }, { tracks }, currentMediaProvider = { null },
+        val library = testLibrary({ true }, { tracks }, currentMediaProvider = { null },
             isPlayingProvider = { false }, lyricsProvider = { emptyList() }).apply { ensureLoaded() }
         val target = JSONArray().put(1)
         val cases = linkedMapOf(
+            "personal_preferences" to JSONObject().put("action", "list"),
             "get_metadata_genres" to JSONObject(),
             "search_metadata_candidates" to JSONObject().put("track_indices", target),
             "get_track_metadata" to JSONObject().put("track_indices", target),
@@ -685,7 +685,7 @@ class AuraToolRegistryTest {
 
     @Test
     fun `device selection validates real IDs again at timer execution and reports uncertain writes`() {
-        val library = LibraryService({ false }, { error("must not load library") })
+        val library = testLibrary({ false }, { error("must not load library") })
         TimerFixture().use { f ->
             val host = FakeAuraHostActions()
             val registry = AuraToolRegistry(library, host, f.actions, f.timer)
@@ -719,7 +719,7 @@ class AuraToolRegistryTest {
     fun `native sorting uses existing mutation port and supports delayed custom restore without library`() {
         TimerFixture().use { f ->
             val host = FakeAuraHostActions()
-            val registry = AuraToolRegistry(LibraryService({ false }, { error("must not load library") }), host, f.actions, f.timer)
+            val registry = AuraToolRegistry(testLibrary({ false }, { error("must not load library") }), host, f.actions, f.timer)
             fun sort(by: String) = JSONObject().put("action", "sort").put("playlist_id", "pl-1").put("sort_by", by).put("descending", true)
             assertFalse(registry.executeDirect("modify_playlist", sort("invalid")).ok)
             assertFalse(registry.executeDirect("modify_playlist", sort("title").apply { remove("sort_by") }).ok)

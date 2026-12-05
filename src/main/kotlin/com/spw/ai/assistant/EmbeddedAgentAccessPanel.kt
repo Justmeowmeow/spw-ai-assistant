@@ -119,6 +119,7 @@ internal fun EmbeddedAgentAccessPanel(
                 }
             }
             SoftTagButton(
+                fontFamily = palette.fontFamily,
                 text = if (isRunning) "关闭接口" else "开启接口",
                 bg = if (isRunning) palette.subtleBg else palette.accent,
                 fg = if (isRunning) palette.textPrimary else Color.White,

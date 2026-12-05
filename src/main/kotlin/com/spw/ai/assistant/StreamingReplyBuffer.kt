@@ -5,6 +5,7 @@ internal class StreamingReplyBuffer(
     private val clock: () -> Long = System::currentTimeMillis
 ) {
     private val content = StringBuilder()
+    private val draft = StringBuilder()
     private val reasoning = StringBuilder()
     private val activities = mutableListOf<ConversationActivity>()
     private val processText = StringBuilder()
@@ -13,7 +14,16 @@ internal class StreamingReplyBuffer(
     private var endReasoningMs = 0L
     private var lastFlushMs: Long? = null
 
+    fun appendDraft(text: String) {
+        if (text.isNotEmpty() && lastReasoningMs > 0 && endReasoningMs == 0L) endReasoningMs = clock()
+        draft.append(text)
+    }
+
     fun appendContent(text: String) {
+        if (text.isEmpty()) return
+        // 从过程转入正文时立即展示首帧，后续增量仍合并刷新。
+        if (content.isEmpty()) lastFlushMs = null
+        draft.clear()
         if (text.isNotEmpty() && lastReasoningMs > 0 && endReasoningMs == 0L) endReasoningMs = clock()
         content.append(text)
     }
@@ -29,7 +39,8 @@ internal class StreamingReplyBuffer(
     }
 
     fun appendActivity(activity: ConversationActivity) {
-        // 协议层已区分工具前说明与最终正文；状态事件不能撤回已发布的正文。
+        // 只迁移明确标记的本轮临时文本，既有最终正文不受工具状态影响。
+        if (activity.isRoundText) draft.clear()
         if (processText.isNotBlank()) {
             activities.add(ConversationActivity(processText.toString()))
             processText.clear()
@@ -41,6 +52,7 @@ internal class StreamingReplyBuffer(
     fun activities(): List<ConversationActivity> = buildList {
         addAll(activities)
         if (processText.isNotBlank()) add(ConversationActivity(processText.toString()))
+        if (draft.isNotBlank()) add(ConversationActivity(draft.toString(), isRoundText = true))
     }
 
     fun takeForDisplay(): Boolean {
@@ -50,6 +62,7 @@ internal class StreamingReplyBuffer(
         return true
     }
 
+    // 工具轮结束前无法判断文字属于操作说明还是最终回复，不能先当正文再撤回。
     fun text(): String = content.toString()
     fun reasoning(): String = reasoning.toString()
     fun duration(final: Boolean = false): Long {

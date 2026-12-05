@@ -24,9 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,9 +52,10 @@ internal fun PlaylistActionBanner(
     onSaveNativePlaylist: () -> Unit = {},
     onPlayTrackNext: (SavedPlaylistTrack) -> Unit = {},
     onRemoveTrack: (Int) -> Unit = {},
-    artworkLoader: MusicArtworkLoader? = null
+    artworkLoader: MusicArtworkLoader? = null,
+    messageId: Long = 0L
 ) {
-    var expanded by remember(card.title) { mutableStateOf(false) }
+    var expanded by remember(messageId) { mutableStateOf(false) }
     val artwork = rememberMusicArtwork(card.tracks, artworkLoader)
     val coverTint = artwork?.tint
 
@@ -193,19 +195,19 @@ internal fun PlaylistActionBanner(
             enter = fadeIn(auraTween(160)) + expandVertically(auraTween(180)),
             exit = shrinkVertically(auraTween(150)) + fadeOut(auraTween(130))
         ) {
-            Column(
+            CompatLazyColumn(
+                state = remember(messageId) { LazyListState() },
+                contentPadding = PaddingValues(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 10.dp)
                     .heightIn(max = ChatTrackListMaxHeight)
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.cardBg)
-                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp)),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                card.tracks.forEachIndexed { idx, track ->
+                itemsIndexed(card.tracks, key = { index, track -> "$index:${track.id.length}:${track.id}${track.path}" }) { idx, track ->
                     val rowInteraction = remember(track.id, track.path, idx) { MutableInteractionSource() }
                     val rowHovered by rowInteraction.collectIsHoveredAsState()
                     val nextInteraction = remember(track.id, track.path, idx) { MutableInteractionSource() }

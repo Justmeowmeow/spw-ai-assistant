@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $zipPath = Join-Path $OutDir ("spw-ai-assistant-$version-source-" + (Get-Date -Format "yyyyMMdd-HHmmss-fff") + ".zip")
 
 $excludeDirs = @('build', '.gradle', '.idea', '.git', '.kotlin', '.tmp', 'target', 'out', 'logs', '__pycache__')
-$excludeNames = @('config.json', 'presets.json', 'chat_history.json', 'export_history.json', 'chatgpt_auth.json', 'bridge.json', 'bridge_settings.json', 'local.properties')
+$excludeNames = @('config.json', 'presets.json', 'personal_preferences.json', 'chat_history.json', 'export_history.json', 'chatgpt_auth.json', 'bridge.json', 'bridge_settings.json', 'local.properties')
 $excludeExts = @('.spmod', '.log', '.hprof', '.zip', '.pyc', '.exe', '.dll')
 $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 function Add-SourceFiles([string]$Directory) {
