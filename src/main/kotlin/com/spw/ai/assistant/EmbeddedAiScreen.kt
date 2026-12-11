@@ -4,15 +4,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.FlingBehavior
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,20 +16,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Composer
-import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
@@ -58,10 +40,18 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.ControlSize
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
+import com.moriafly.salt.ui.button.PillButton
+import com.moriafly.salt.ui.lazy.LazyColumn
+import com.moriafly.salt.ui.lazy.LazyListState
+import com.moriafly.salt.ui.lazy.items
+import com.moriafly.salt.ui.screen.TitleBarButton
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -83,6 +73,7 @@ internal class ChatReadingState {
     fun scrollTowardLatest() { resumeAtBottom = true }
 }
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 fun EmbeddedAiScreen(
     controller: EmbeddedUiController,
@@ -189,16 +180,35 @@ fun EmbeddedAiScreen(
         }
     }
 
-    val hasConversation = controller.messages.any { it.role == "user" || it.playlistCard != null || it.role == "error" }
-    val visibleMessages = controller.messages.filterNot {
-        it.role == "assistant" &&
-            it.playlistCard == null &&
-            it == controller.messages.firstOrNull() &&
-            (it.content.startsWith("你好！我已内嵌") || it.content.startsWith("你好！我是 Aura"))
+    val hasConversation by remember(controller) {
+        derivedStateOf {
+            controller.messages.any { it.role == "user" || it.playlistCard != null || it.role == "error" }
+        }
     }
-    val hasUserMessage = visibleMessages.any { it.role == "user" }
-    val lastVisibleMsgId = visibleMessages.lastOrNull()?.id
-    val showThinkingRow = controller.isBusy && controller.messages.lastOrNull()?.role == "user"
+    val visibleMessages by remember(controller) {
+        derivedStateOf {
+            val firstMsg = controller.messages.firstOrNull()
+            controller.messages.filterNot {
+                it.role == "assistant" &&
+                    it.playlistCard == null &&
+                    it == firstMsg &&
+                    (it.content.startsWith("你好！我已内嵌") || it.content.startsWith("你好！我是 Aura"))
+            }
+        }
+    }
+    val hasUserMessage by remember(controller) {
+        derivedStateOf { visibleMessages.any { it.role == "user" } }
+    }
+    val lastVisibleMsgId by remember(controller) {
+        derivedStateOf { visibleMessages.lastOrNull()?.id }
+    }
+    val showThinkingRow by remember(controller) {
+        derivedStateOf { controller.isBusy && controller.messages.lastOrNull()?.role == "user" }
+    }
+    val quoteNumbersByMessageId = remember(quoteDrafts) {
+        if (quoteDrafts.isEmpty()) emptyMap()
+        else quoteDrafts.withIndex().groupBy({ it.value.messageId }, { it.index + 1 })
+    }
     val sessionReadingStates = remember { LinkedHashMap<String, ChatReadingState>() }
     val readingState = remember(controller.activeSessionId) {
         sessionReadingStates.getOrPut(controller.activeSessionId) { ChatReadingState() }.also {
@@ -208,7 +218,9 @@ fun EmbeddedAiScreen(
     val chatListState = readingState.list
     val coroutineScope = rememberCoroutineScope()
     val totalItemCount = visibleMessages.size + if (showThinkingRow) 1 else 0
-    val lastUserMessage = visibleMessages.lastOrNull { it.role == "user" }?.let { it.timestampMs to it.content }
+    val lastUserMessage by remember(controller) {
+        derivedStateOf { visibleMessages.lastOrNull { it.role == "user" }?.let { it.timestampMs to it.content } }
+    }
 
     val autoFollowBottom = readingState.followLatest
     val isAtBottom by remember(chatListState) { derivedStateOf { !chatListState.canScrollForward } }
@@ -217,12 +229,13 @@ fun EmbeddedAiScreen(
         if (isAtBottom && readingState.resumeAtBottom) readingState.followLatest = true
     }
     LaunchedEffect(readingState, lastUserMessage) {
+        val currentLastUser = lastUserMessage
         val previous = readingState.lastUserMessage
-        if (readingState.initialized && lastUserMessage != null && previous != lastUserMessage &&
-            (previous == null || lastUserMessage.first >= previous.first)) {
+        if (readingState.initialized && currentLastUser != null && previous != currentLastUser &&
+            (previous == null || currentLastUser.first >= previous.first)) {
             readingState.followLatest = true
         }
-        readingState.lastUserMessage = lastUserMessage
+        readingState.lastUserMessage = currentLastUser
         readingState.initialized = true
     }
     LaunchedEffect(readingState, autoFollowBottom) {
@@ -240,6 +253,7 @@ fun EmbeddedAiScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(start = startInsetDp.dp)
+            .trapOverlayFocus()
             .background(palette.canvasBg)
             .dismissOnOutsideMenuPress(
                 showModelPicker || showEffortPicker || showSessionMenu || showSlashPalette,
@@ -260,9 +274,9 @@ fun EmbeddedAiScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = hostTopInset, bottom = 96.dp, start = 20.dp, end = 20.dp)
+                .padding(top = hostTopInset, bottom = 96.dp, start = SaltTheme.dimens.padding, end = SaltTheme.dimens.padding)
         ) {
-            // 极简页面头（复用 SPW 原生 BasicScreenDefaults 顶部安全边距与 56dp DesktopTitleBar 高度）
+            // 极简页面头（复用 SaltUI BasicScreenDefaults 安全边距、56dp DesktopTitleBar 高度与 TitleBarButton）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -270,14 +284,13 @@ fun EmbeddedAiScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                BasicText(
+                Text(
                     text = "Aura",
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textPrimary,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    color = palette.textPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = palette.fontFamily,
+                    maxLines = 1
                 )
 
                 Row(
@@ -305,24 +318,15 @@ fun EmbeddedAiScreen(
                     GhostButton("刷新曲库", palette) {
                         controller.preloadLibraryAsync(forceRefresh = true)
                     }
-                    val gearInteraction = remember { MutableInteractionSource() }
-                    val gearHovered by gearInteraction.collectIsHoveredAsState()
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (gearHovered) palette.hoverBg else palette.cardBg)
-                            .border(1.dp, palette.border, RoundedCornerShape(8.dp))
-                            .hoverable(interactionSource = gearInteraction)
-                            .clickable {
-                                showSessionMenu = false
-                                if (!openHostPluginConfigPage(hostNavigator)) {
-                                    controller.openSettingsOverlay()
-                                }
-                            },
-                        contentAlignment = Alignment.Center
+                    TitleBarButton(
+                        onClick = {
+                            showSessionMenu = false
+                            if (!openHostPluginConfigPage(hostNavigator)) {
+                                controller.openSettingsOverlay()
+                            }
+                        }
                     ) {
-                        SettingsGearIcon(color = palette.textPrimary, size = 15.dp)
+                        SettingsGearIcon(color = palette.textPrimary, size = 16.dp)
                     }
                 }
             }
@@ -353,90 +357,27 @@ fun EmbeddedAiScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            CompatLazyColumn(
-                                state = chatListState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    // 监听滚轮向上动作：在布局重算前第一时间关闭自动跟随，防止与流式刷新抢滚动条
-                                    .onPreviewKeyEvent { event ->
-                                        if (event.type == KeyEventType.KeyDown) {
-                                            when (event.key) {
-                                                Key.DirectionUp, Key.PageUp, Key.MoveHome -> readingState.scrollTowardHistory()
-                                                Key.DirectionDown, Key.PageDown, Key.MoveEnd -> readingState.scrollTowardLatest()
-                                            }
-                                        }
-                                        false
-                                    }
-                                    .focusable()
-                                    .pointerInput(readingState) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                if (event.type == PointerEventType.Move && event.changes.any { it.pressed }) {
-                                                    val dy = event.changes.sumOf { (it.position.y - it.previousPosition.y).toDouble() }
-                                                    if (dy > 0) readingState.scrollTowardHistory()
-                                                    if (dy < 0) readingState.scrollTowardLatest()
-                                                }
-                                                if (event.type == PointerEventType.Scroll) {
-                                                    val deltaY = event.changes.fold(0f) { acc, change -> acc + change.scrollDelta.y }
-                                                    if (deltaY < 0f) {
-                                                        readingState.scrollTowardHistory()
-                                                    } else if (deltaY > 0f) {
-                                                        readingState.scrollTowardLatest()
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    },
-                                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                items(visibleMessages, key = { it.id }) { msg ->
-                                    val isLastMsg = msg.id == lastVisibleMsgId
-                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                                        Box(Modifier.widthIn(max = if (msg.role == "assistant") ChatContentMaxWidth else ChatTextMaxWidth).fillMaxWidth()) {
-                                            ChatBubble(
-                                                msg = msg,
-                                                palette = palette,
-                                                artworkLoader = artworkLoader,
-                                                isStreaming = controller.isBusy && isLastMsg && msg.role == "assistant",
-                                                canRegenerate = !controller.isBusy && isLastMsg && hasUserMessage,
-                                                canEdit = !controller.isBusy && msg.role == "user",
-                                                canDelete = !controller.isBusy,
-                                                onRegenerate = { controller.regenerateLastReply() },
-                                                onEditAndResend = { newText -> controller.editAndResendMessage(msg.id, newText) },
-                                                onDelete = { controller.deleteMessage(msg.id) },
-                                                onQuote = { selected, comment ->
-                                                    quoteDrafts = quoteDrafts + ChatQuoteDraft(nextQuoteId++, msg.id,
-                                                        if (msg.role == "assistant") "Aura" else msg.sender, selected, comment)
-                                                    dismissAllPopups()
-                                                },
-                                                quoteNumbers = quoteDrafts.mapIndexedNotNull { index, quote ->
-                                                    (index + 1).takeIf { quote.messageId == msg.id }
-                                                },
-                                                onPlayPlaylist = { card, idx -> controller.playPlaylistCard(card, idx) },
-                                                onAppendPlaylist = { card -> controller.appendPlaylistCardToQueue(card) },
-                                                onSaveNativePlaylist = { card -> controller.savePlaylistCardToSpw(card) },
-                                                onPlayTrackNext = { track -> controller.playTrackNext(track) },
-                                                onRemoveTrack = { msgId, idx -> controller.removeTrackFromPlaylistCard(msgId, idx) },
-                                                onConfirmPendingAction = { msgId, actId -> controller.confirmPendingAction(msgId, actId) },
-                                                onCancelPendingAction = { msgId, actId -> controller.cancelPendingAction(msgId, actId) },
-                                                onReviseMetadataAction = controller::reviseMetadataAction
-                                            )
-                                        }
-                                    }
+                            ChatMessageListArea(
+                                controller = controller,
+                                palette = palette,
+                                artworkLoader = artworkLoader,
+                                readingState = readingState,
+                                visibleMessages = visibleMessages,
+                                lastVisibleMsgId = lastVisibleMsgId,
+                                hasUserMessage = hasUserMessage,
+                                showThinkingRow = showThinkingRow,
+                                quoteNumbersByMessageId = quoteNumbersByMessageId,
+                                onQuoteMessage = { msg, selected, comment ->
+                                    quoteDrafts = quoteDrafts + ChatQuoteDraft(
+                                        nextQuoteId++,
+                                        msg.id,
+                                        if (msg.role == "assistant") "Aura" else msg.sender,
+                                        selected,
+                                        comment
+                                    )
+                                    dismissAllPopups()
                                 }
-
-                                if (showThinkingRow) {
-                                    item(key = "thinking-indicator") {
-                                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                                            Box(Modifier.widthIn(max = ChatTextMaxWidth).fillMaxWidth()) {
-                                                ThinkingIndicatorRow(statusText = controller.statusText, palette = palette)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            )
                         }
 
                         val showScrollToBottom = hasConversation &&
@@ -453,36 +394,20 @@ fun EmbeddedAiScreen(
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = 12.dp)
                         ) {
-                            val btnInteraction = remember { MutableInteractionSource() }
-                            val btnHovered by btnInteraction.collectIsHoveredAsState()
-                            val iconTint = when {
-                                btnHovered -> palette.accent
-                                controller.isBusy -> palette.accentText
-                                else -> palette.textPrimary
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(if (btnHovered) palette.hoverBg else palette.popupBg)
-                                    .border(
-                                        1.dp,
-                                        if (btnHovered || controller.isBusy) palette.accentBorder else palette.border,
-                                        CircleShape
-                                    )
-                                    .hoverable(interactionSource = btnInteraction)
-                                    .clickable {
-                                        readingState.followLatest = true
-                                        if (totalItemCount > 0) {
-                                            coroutineScope.launch {
-                                                chatListState.scrollToItem(
-                                                    totalItemCount - 1,
-                                                    scrollOffset = Int.MAX_VALUE / 2
-                                                )
-                                            }
+                            val iconTint = if (controller.isBusy) palette.accentText else palette.textPrimary
+                            PillButton(
+                                onClick = {
+                                    readingState.followLatest = true
+                                    if (totalItemCount > 0) {
+                                        coroutineScope.launch {
+                                            chatListState.scrollToItem(
+                                                totalItemCount - 1,
+                                                scrollOffset = Int.MAX_VALUE / 2
+                                            )
                                         }
-                                    },
-                                contentAlignment = Alignment.Center
+                                    }
+                                },
+                                size = ControlSize.Regular
                             ) {
                                 ScrollToBottomIcon(color = iconTint, size = 16.dp)
                             }
@@ -611,51 +536,114 @@ fun EmbeddedAiScreen(
     }
 }
 
-/**
- * 兼容 SPW 1.19.3.0 的 LazyColumn 桥接：
- * Compose 1.12 的 `LazyColumn` 新增了 `LazyLayoutCacheWindow` 参数，而 SPW 1.19.3.0 运行时提供的是无该参数的 12 参重载。
- * 通过直接调用宿主 `LazyDslKt.LazyColumn` 12 参重载确保 0 ABI 缺失。
- */
-@OptIn(InternalComposeApi::class)
+/** 独立消息列表重组作用域：隔离输入框打字与弹层状态，并稳定化列表项回调以提升跳过率。 */
 @Composable
-internal fun CompatLazyColumn(
-    modifier: Modifier = Modifier,
-    state: LazyListState = rememberLazyListState(),
-    contentPadding: PaddingValues = PaddingValues(0.dp),
-    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
-    content: LazyListScope.() -> Unit
+private fun ChatMessageListArea(
+    controller: EmbeddedUiController,
+    palette: SpwPalette,
+    artworkLoader: MusicArtworkLoader?,
+    readingState: ChatReadingState,
+    visibleMessages: List<UiChatMessage>,
+    lastVisibleMsgId: Long?,
+    hasUserMessage: Boolean,
+    showThinkingRow: Boolean,
+    quoteNumbersByMessageId: Map<Long, List<Int>>,
+    onQuoteMessage: (UiChatMessage, String, String) -> Unit
 ) {
-    val method = remember {
-        Class.forName(SpwHostSymbols.LAZY_DSL_CLASS).getMethod(
-            "LazyColumn",
-            Modifier::class.java,
-            LazyListState::class.java,
-            PaddingValues::class.java,
-            Boolean::class.javaPrimitiveType,
-            Arrangement.Vertical::class.java,
-            Alignment.Horizontal::class.java,
-            FlingBehavior::class.java,
-            Boolean::class.javaPrimitiveType,
-            Function1::class.java,
-            Composer::class.java,
-            Int::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType
-        )
+    val isBusy = controller.isBusy
+    val onRegenerate = remember(controller) { { controller.regenerateLastReply() } }
+    val onPlayPlaylist = remember(controller) { { card: PersistedPlaylistCard, idx: Int -> controller.playPlaylistCard(card, idx) } }
+    val onAppendPlaylist = remember(controller) { { card: PersistedPlaylistCard -> controller.appendPlaylistCardToQueue(card) } }
+    val onSaveNativePlaylist = remember(controller) { { card: PersistedPlaylistCard -> controller.savePlaylistCardToSpw(card) } }
+    val onPlayTrackNext = remember(controller) { { track: SavedPlaylistTrack -> controller.playTrackNext(track) } }
+    val onRemoveTrack = remember(controller) { { msgId: Long, idx: Int -> controller.removeTrackFromPlaylistCard(msgId, idx) } }
+    val onConfirmPendingAction = remember(controller) { { msgId: Long, actId: String -> controller.confirmPendingAction(msgId, actId) } }
+    val onCancelPendingAction = remember(controller) { { msgId: Long, actId: String -> controller.cancelPendingAction(msgId, actId) } }
+    val onCoverPreview = remember(controller) { controller::loadCoverPreview }
+    val onReviseMetadata = remember(controller) { controller::reviseMetadataAction }
+
+    LazyColumn(
+        state = readingState.list,
+        modifier = Modifier
+            .fillMaxSize()
+            // 监听滚轮向上动作：在布局重算前第一时间关闭自动跟随，防止与流式刷新抢滚动条
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    when (event.key) {
+                        Key.DirectionUp, Key.PageUp, Key.MoveHome -> readingState.scrollTowardHistory()
+                        Key.DirectionDown, Key.PageDown, Key.MoveEnd -> readingState.scrollTowardLatest()
+                    }
+                }
+                false
+            }
+            .focusable()
+            .pointerInput(readingState) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Move && event.changes.any { it.pressed }) {
+                            val dy = event.changes.sumOf { (it.position.y - it.previousPosition.y).toDouble() }
+                            if (dy > 0) readingState.scrollTowardHistory()
+                            if (dy < 0) readingState.scrollTowardLatest()
+                        }
+                        if (event.type == PointerEventType.Scroll) {
+                            val deltaY = event.changes.fold(0f) { acc, change -> acc + change.scrollDelta.y }
+                            if (deltaY < 0f) {
+                                readingState.scrollTowardHistory()
+                            } else if (deltaY > 0f) {
+                                readingState.scrollTowardLatest()
+                            }
+                        }
+                    }
+                }
+            },
+        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        items(visibleMessages, key = { it.id }) { msg ->
+            val isLastMsg = msg.id == lastVisibleMsgId
+            val onEditAndResend = remember(controller, msg.id) { { newText: String -> controller.editAndResendMessage(msg.id, newText) } }
+            val onDelete = remember(controller, msg.id) { { controller.deleteMessage(msg.id) } }
+            val onQuote = remember(msg.id, msg.role, msg.sender, onQuoteMessage) {
+                { selected: String, comment: String -> onQuoteMessage(msg, selected, comment) }
+            }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.widthIn(max = if (msg.role == "assistant") ChatContentMaxWidth else ChatTextMaxWidth).fillMaxWidth()) {
+                    ChatBubble(
+                        msg = msg,
+                        palette = palette,
+                        artworkLoader = artworkLoader,
+                        coverPreviewLoader = onCoverPreview,
+                        isStreaming = isBusy && isLastMsg && msg.role == "assistant",
+                        canRegenerate = !isBusy && isLastMsg && hasUserMessage,
+                        canEdit = !isBusy && msg.role == "user",
+                        canDelete = !isBusy,
+                        onRegenerate = onRegenerate,
+                        onEditAndResend = onEditAndResend,
+                        onDelete = onDelete,
+                        onQuote = onQuote,
+                        quoteNumbers = quoteNumbersByMessageId[msg.id].orEmpty(),
+                        onPlayPlaylist = onPlayPlaylist,
+                        onAppendPlaylist = onAppendPlaylist,
+                        onSaveNativePlaylist = onSaveNativePlaylist,
+                        onPlayTrackNext = onPlayTrackNext,
+                        onRemoveTrack = onRemoveTrack,
+                        onConfirmPendingAction = onConfirmPendingAction,
+                        onCancelPendingAction = onCancelPendingAction,
+                        onReviseMetadataAction = onReviseMetadata
+                    )
+                }
+            }
+        }
+
+        if (showThinkingRow) {
+            item(key = "thinking-indicator") {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.widthIn(max = ChatTextMaxWidth).fillMaxWidth()) {
+                        ThinkingIndicatorRow(statusText = controller.statusText, palette = palette)
+                    }
+                }
+            }
+        }
     }
-    // defaultMask = 64（第 6 位：仅 flingBehavior 使用 Compose 默认值）
-    method.invoke(
-        null,
-        modifier,
-        state,
-        contentPadding,
-        false,
-        verticalArrangement,
-        Alignment.Start,
-        null,
-        true,
-        content,
-        currentComposer,
-        0,
-        64
-    )
 }

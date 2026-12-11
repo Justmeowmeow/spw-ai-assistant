@@ -29,7 +29,11 @@ class CoverPreviewStoreTest {
         val serialized = Files.readString(path)
         assertFalse(serialized.contains("\"coverPreview\""))
         assertTrue(serialized.contains("coverPreviewRef"))
-        assertEquals(preview, LocalDataStore(directory).loadChatSessions().activeSession()!!.displayMessages.single().pendingActions.single().coverPreview)
+        val reopened = LocalDataStore(directory)
+        val restored = reopened.loadChatSessions().activeSession()!!.displayMessages.single().pendingActions.single()
+        assertEquals("", restored.coverPreview, "历史加载只恢复引用，不读取或常驻图片")
+        assertTrue(restored.coverPreviewReference.isNotEmpty())
+        assertEquals(preview, reopened.loadCoverPreview(restored))
         val oldReader = VersionedJsonDocument(path, 2)
         assertIs<JsonLoadResult.UnsupportedVersion>(oldReader.load())
         assertFails { oldReader.write(old) }
@@ -51,6 +55,7 @@ class CoverPreviewStoreTest {
         assertEquals("", action.coverPreview)
         assertEquals("审阅文字", action.summary)
         assertEquals(hash, action.coverPreviewReference)
+        assertEquals("", store.loadCoverPreview(action))
         store.saveChatSessions(restored)
         assertTrue(Files.readString(path).contains(hash))
         Files.createDirectory(image) // 模拟缩略图替换失败，不能提交引用不存在的新历史。
@@ -58,5 +63,22 @@ class CoverPreviewStoreTest {
         assertTrue(Files.readString(path).contains(hash))
         assertTrue(JSONObject(saved).has("sessions"))
         assertEquals("", CoverPreviewStore(directory.resolve("cover-previews")).load("../chat_history.json"))
+    }
+
+    @Test
+    fun `history loading does not read preview contents and explicit access verifies current file`() {
+        val directory = TestWorkspace.directory("preview-lazy-")
+        val store = LocalDataStore(directory)
+        store.saveChatSessions(state())
+        val restored = store.loadChatSessions().activeSession()!!.displayMessages.single().pendingActions.single()
+        assertEquals("", restored.coverPreview)
+        val path = directory.resolve("cover-previews/${restored.coverPreviewReference}.png")
+        Files.write(path, byteArrayOf(9, 8, 7))
+        assertEquals("", store.loadCoverPreview(restored), "不能使用历史加载时缓存的旧内容，也不能返回哈希不符的图片")
+        Files.write(path, Base64.getDecoder().decode(preview))
+        assertEquals(preview, store.loadCoverPreview(restored))
+        store.saveChatSessions(store.loadChatSessions())
+        assertEquals(restored.coverPreviewReference,
+            store.loadChatSessions().activeSession()!!.displayMessages.single().pendingActions.single().coverPreviewReference)
     }
 }

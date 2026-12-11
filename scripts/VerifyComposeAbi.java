@@ -122,7 +122,7 @@ public class VerifyComposeAbi {
 
     static boolean isCheckedOwner(String owner) {
         return owner.startsWith("androidx/compose/") || owner.startsWith("com/xuncorp/spw/workshop/api/")
-            || owner.startsWith("org/jetbrains/skia/");
+            || owner.startsWith("org/jetbrains/skia/") || owner.startsWith("com/moriafly/salt/");
     }
 
     // 契约使用产物中的符号值，避免检验源码映射却发布另一份旧产物。
@@ -295,19 +295,7 @@ public class VerifyComposeAbi {
             String list = "Ljava/util/List;", string = "Ljava/lang/String;", object = "Ljava/lang/Object;";
 
             group = "theme";
-            String theme = owner("SALT_THEME_CLASS");
-            field(theme, "SALT_THEME_INSTANCE", type("SALT_THEME_CLASS"));
-            String colors = returnedOwner(theme, "SALT_THEME_COLORS_METHOD", "(" + composer + "I)", false);
-            for (String part : List.of("HIGHLIGHT", "TEXT", "SUB_TEXT", "BACKGROUND", "SUB_BACKGROUND", "POPUP", "STROKE")) {
-                mapped(colors, "SALT_COLORS_" + part + "_METHOD", "()J", false);
-            }
             mapped(owner("MAIN_CONTENT_TINT_CLASS"), "MAIN_CONTENT_TINT_METHOD", "(" + composer + ")J", true);
-            String styles = returnedOwner(theme, "SALT_THEME_TEXT_STYLES_METHOD", "(" + composer + "I)", false);
-            mapped(styles, "SALT_TEXT_STYLE_MAIN_METHOD", "()Landroidx/compose/ui/text/TextStyle;", false);
-            String defaults = owner("BASIC_SCREEN_DEFAULTS_CLASS");
-            field(defaults, "BASIC_SCREEN_DEFAULTS_INSTANCE", type("BASIC_SCREEN_DEFAULTS_CLASS"));
-            mapped(defaults, "BASIC_SCREEN_TITLE_BAR_HEIGHT_METHOD", "()F", false);
-            mapped(defaults, "BASIC_SCREEN_CONTENT_PADDING_METHOD", "(" + composer + "I)Landroidx/compose/foundation/layout/PaddingValues;", false);
 
             group = "hooks";
             var appNav = composable(owner("APP_NAVIGATION_CLASS"), "APP_NAVIGATION_METHOD", null);

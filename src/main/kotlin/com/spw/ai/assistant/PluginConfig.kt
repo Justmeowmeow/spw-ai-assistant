@@ -103,6 +103,9 @@ data class AiSettings(
 
     fun isChatGptSubscription(): Boolean = provider == ApiProvider.CHATGPT_SUBSCRIPTION
 
+    fun usesOpenAiResponses(): Boolean =
+        provider == ApiProvider.CHATGPT_SUBSCRIPTION || provider == ApiProvider.OPENAI
+
     fun isAnthropic(): Boolean = provider == ApiProvider.ANTHROPIC
 }
 

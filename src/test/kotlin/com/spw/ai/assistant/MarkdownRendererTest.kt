@@ -1,7 +1,9 @@
 package com.spw.ai.assistant
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.TextUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -165,5 +167,71 @@ class MarkdownRendererTest {
         assertEquals("保留 `反引号` 和 *星号*，内含 a`b。",
             renderMarkdownAnnotated("保留 \\`反引号\\` 和 \\*星号\\*，内含 ``a`b``。", palette).text)
         assertEquals("前 中间 后", renderMarkdownAnnotated("前** 中间 **后", palette).text)
+    }
+
+    @Test
+    fun `splitMarkdownParagraphs separates paragraphs on blank lines for incremental caching`() {
+        val raw = "# 曲库画像\n\n第一段第一行\n第一段第二行\n\n\n- 列表项一\n- 列表项二"
+        val paragraphs = splitMarkdownParagraphs(raw)
+        assertEquals(3, paragraphs.size)
+        assertEquals("# 曲库画像", paragraphs[0])
+        assertEquals("第一段第一行\n第一段第二行", paragraphs[1])
+        assertEquals("- 列表项一\n- 列表项二", paragraphs[2])
+    }
+
+    @Test
+    fun `renderMarkdownAnnotated supports ordered lists strikethrough and safe links`() {
+        val palette = SpwPalette(
+            isDark = true,
+            fontFamily = FontFamily.SansSerif,
+            canvasBg = Color(0xFF232323),
+            cardBg = Color(0x08FFFFFF),
+            popupBg = Color(0xFF222224),
+            subtleBg = Color(0x0CFFFFFF),
+            hoverBg = Color(0x18FFFFFF),
+            inputBg = Color(0x10FFFFFF),
+            sidebarSelectedBg = Color(0x14FFFFFF),
+            border = Color(0x1AEBEEF1),
+            borderSubtle = Color(0x10EBEEF1),
+            textPrimary = Color(0xFFEBEEF1),
+            textSecondary = Color(0xBFE1E6EB),
+            textMuted = Color(0x78E1E6EB),
+            accent = Color(0xFF0088FF),
+            accentSoft = Color(0x244CC2FF),
+            accentBorder = Color(0x554CC2FF),
+            accentText = Color(0xFF4CC2FF),
+            userBubbleBg = Color(0x260088FF),
+            userBubbleBorder = Color(0x4D4CC2FF),
+            assistantBubbleBg = Color(0x0EFFFFFF),
+            success = Color(0xFF22C55E),
+            warn = Color(0xFFF59E0B),
+            error = Color(0xFFEF4444),
+            errorSoft = Color(0x33EF4444),
+            scrim = Color(0x88000000)
+        )
+
+        val ordered = renderMarkdownAnnotated("1. 第一首\n  2. 第二首", palette)
+        assertEquals("1. 第一首\n  2. 第二首", ordered.text)
+        assertTrue(ordered.spanStyles.any { it.item.color == palette.accent })
+
+        val struck = renderMarkdownAnnotated("保留 ~~旧版编曲~~ 新版编曲", palette)
+        assertEquals("保留 旧版编曲 新版编曲", struck.text)
+        assertTrue(struck.spanStyles.any { it.item.textDecoration == TextDecoration.LineThrough })
+
+        val safeLink = renderMarkdownAnnotated("参考 [维基百科](https://zh.wikipedia.org/wiki/Music)", palette)
+        assertEquals("参考 维基百科", safeLink.text)
+        val linkAnnotations = safeLink.getLinkAnnotations(0, safeLink.length)
+        assertEquals(1, linkAnnotations.size)
+        val urlAnnotation = assertIs<LinkAnnotation.Url>(linkAnnotations.first().item)
+        assertEquals("https://zh.wikipedia.org/wiki/Music", urlAnnotation.url)
+
+        val unsafeLink = renderMarkdownAnnotated("恶意 [点击](javascript:alert(1)) 与 [本地](file:///C:/test)", palette)
+        assertTrue(unsafeLink.getLinkAnnotations(0, unsafeLink.length).isEmpty())
+        assertTrue(unsafeLink.text.contains("[点击](javascript:alert(1))"))
+        assertTrue(unsafeLink.text.contains("[本地](file:///C:/test)"))
+        assertTrue(isSafeWebLinkUrl("https://example.com/a?b=1"))
+        assertTrue(isSafeWebLinkUrl("http://example.com"))
+        assertFalse(isSafeWebLinkUrl("javascript:alert(1)"))
+        assertFalse(isSafeWebLinkUrl("file:///etc/passwd"))
     }
 }

@@ -42,7 +42,7 @@ class EmbeddedUiController internal constructor(
     private val libraryService: LibraryService,
     modelCatalog: ModelCatalog,
     private val dataStore: LocalDataStore,
-    private val chatGptAuthService: ChatGptAuthService = ChatGptAuthService(),
+    chatGptAuthService: ChatGptAuthService = ChatGptAuthService(),
     private val hostPrefsLoader: () -> HostPreferences = PluginConfig::loadHostPreferences,
     private val legacySeedLoader: () -> AiSettings = PluginConfig::loadLegacySeed,
     private val toastNotifier: (String, WorkshopApi.Ui.ToastType) -> Unit = { msg, type ->
@@ -53,7 +53,7 @@ class EmbeddedUiController internal constructor(
     private val tools: AuraToolRegistry,
     private val conversationPolicy: ConversationPolicy = ConversationPolicy(),
     private val auxExecutor: ExecutorService = boundedExecutor("spw-ai-embedded-aux", 4, 16),
-    private val signInOperation: ((String) -> Unit, () -> Boolean) -> ChatGptAuthState = { status, cancelled ->
+    signInOperation: ((String) -> Unit, () -> Boolean) -> ChatGptAuthState = { status, cancelled ->
         chatGptAuthService.signInInteractive(onStatus = status, isCancelled = cancelled)
     }
 ) {
@@ -64,6 +64,7 @@ class EmbeddedUiController internal constructor(
     private val idGen = AtomicLong(1L)
     private val conversations = ConversationCoordinator(conversationEngine, conversationPolicy)
     private val presetSettings = PresetSettingsFlow(dataStore, modelCatalog)
+    private val chatGptAccount = ChatGptAccountFlow(chatGptAuthService, presetSettings, signInOperation)
     private var settingsRequest: Any? = null
     private var presetSaveFeedback: Any? = null
     @Volatile private var chatGptAuthRequest: Any? = null
@@ -190,7 +191,7 @@ class EmbeddedUiController internal constructor(
                 runCatching {
                     val prefs = hostPrefsLoader()
                     val loadedPresets = dataStore.loadPresets(legacySeedLoader)
-                    val loadedAuth = chatGptAuthService.loadState()
+                    val loadedAuth = chatGptAccount.loadState()
                     val loadedSessions = dataStore.loadChatSessions()
                     loadPersonalPreferences()
                     val activeSession = loadedSessions.activeSession()
@@ -308,7 +309,7 @@ class EmbeddedUiController internal constructor(
             ioExecutor.submit {
                 runCatching {
                     val prefs = hostPrefsLoader()
-                    val auth = chatGptAuthService.loadState()
+                    val auth = chatGptAccount.loadState()
                     val presets = dataStore.loadPresets(legacySeedLoader)
                     loadPersonalPreferences()
                     val count = libraryService.getCachedCount()
@@ -352,7 +353,7 @@ class EmbeddedUiController internal constructor(
         tools.close()
         actionSubscription.close()
         timerSubscription.close()
-        chatGptAuthService.cancelPendingSignIn()
+        chatGptAccount.cancelPendingSignIn()
         auxExecutor.shutdownNow()
         // 已接受的写入继续按 FIFO 排空，关闭不阻塞 Compose 线程。
         Thread({
@@ -570,15 +571,29 @@ class EmbeddedUiController internal constructor(
         }) {
             if (disposed || chatGptAuthRequest !== request) return@submitAux
             try {
-                val newState = signInOperation(
-                    { msg -> updateUiState {
+                val signInResult = chatGptAccount.signIn(
+                    onStatus = { msg -> updateUiState {
                         if (chatGptAuthRequest === request && settingsRequest === request) {
                             settingsFeedback = msg
                             settingsFeedbackTone = StatusTone.NORMAL
                         }
                     } },
-                    { disposed || chatGptAuthRequest !== request }
+                    isCancelled = { disposed || chatGptAuthRequest !== request }
                 )
+                val newState = signInResult.getOrElse { error ->
+                    val auth = chatGptAccount.loadState()
+                    updateUiState {
+                        if (chatGptAuthRequest === request) {
+                            chatGptAuthState = auth
+                            if (settingsRequest === request) {
+                                settingsFeedback = error.message ?: "ChatGPT 登录失败"
+                                settingsFeedbackTone = StatusTone.ERROR
+                                storageWarnings = currentStorageWarnings()
+                            }
+                        }
+                    }
+                    return@submitAux
+                }
                 updateUiState {
                     if (chatGptAuthRequest === request) {
                         chatGptAuthState = newState
@@ -591,40 +606,14 @@ class EmbeddedUiController internal constructor(
                     }
                 }
                 if (!withState { !disposed && chatGptAuthRequest === request && settingsRequest === request }) return@submitAux
-                val result = presetSettings.fetchModels(
-                    AiSettings(
-                        providerId = ApiProvider.CHATGPT_SUBSCRIPTION.id,
-                        baseUrl = ApiProvider.CHATGPT_SUBSCRIPTION.defaultBaseUrl,
-                        apiKey = "",
-                        model = ApiProvider.CHATGPT_SUBSCRIPTION.defaultModel,
-                        systemPrompt = "",
-                        defaultPlaylistCount = hostPreferences.defaultPlaylistCount
-                    )
-                )
+                val modelsOutcome = chatGptAccount.fetchSubscriptionModels(newState, hostPreferences.defaultPlaylistCount)
                 updateUiState {
                     if (chatGptAuthRequest === request && settingsRequest === request) {
-                        val models = result.models
+                        val models = modelsOutcome.models
                         if (models != null) availableModels = models
-                        settingsFeedback = when {
-                            models == null -> "已登录 ChatGPT，但模型列表读取失败：${result.feedback.text}"
-                            models.isEmpty() -> "已登录 ChatGPT，但服务未返回可用模型，可稍后重新拉取。"
-                            else -> "已登录 ChatGPT（${newState.displayAccount()}），拉取到 ${models.size} 个可用模型"
-                        }
-                        settingsFeedbackTone = if (models.isNullOrEmpty()) StatusTone.WARN else StatusTone.SUCCESS
+                        settingsFeedback = modelsOutcome.feedback.text
+                        settingsFeedbackTone = modelsOutcome.feedback.tone
                         if (!models.isNullOrEmpty()) onModelsLoaded(models)
-                    }
-                }
-            } catch (error: Exception) {
-                if (error is InterruptedException) Thread.currentThread().interrupt()
-                val auth = chatGptAuthService.loadState()
-                updateUiState {
-                    if (chatGptAuthRequest === request) {
-                        chatGptAuthState = auth
-                        if (settingsRequest === request) {
-                            settingsFeedback = error.message ?: "ChatGPT 登录失败"
-                            settingsFeedbackTone = StatusTone.ERROR
-                            storageWarnings = currentStorageWarnings()
-                        }
                     }
                 }
             } finally {
@@ -644,7 +633,7 @@ class EmbeddedUiController internal constructor(
             val request = chatGptAuthRequest ?: return
             chatGptAuthRequest = null
             chatGptAuthRevision++
-            chatGptAuthService.cancelPendingSignIn()
+            chatGptAccount.cancelPendingSignIn()
             updateUiState {
                 chatGptAuthBusy = false
                 if (settingsRequest === request) {
@@ -659,7 +648,7 @@ class EmbeddedUiController internal constructor(
     fun signOutChatGpt() {
         val request = withState {
             if (disposed) return
-            chatGptAuthService.cancelPendingSignIn()
+            chatGptAccount.cancelPendingSignIn()
             Any().also {
                 chatGptAuthRequest = it
                 chatGptAuthRevision++
@@ -685,27 +674,15 @@ class EmbeddedUiController internal constructor(
             }
         }) {
             try {
-                val cleared = chatGptAuthService.signOut(isCancelled = { disposed || chatGptAuthRequest !== request })
+                val outcome = chatGptAccount.signOut { disposed || chatGptAuthRequest !== request }
                 updateUiState {
                     if (chatGptAuthRequest === request) {
-                        chatGptAuthState = cleared
+                        chatGptAuthState = outcome.authState
                         if (settingsRequest === request) {
-                            availableModels = emptyList()
-                            settingsFeedback = "已退出 ChatGPT 订阅账号登录"
-                            settingsFeedbackTone = StatusTone.NORMAL
-                        }
-                    }
-                }
-            } catch (error: Exception) {
-                if (error is InterruptedException) Thread.currentThread().interrupt()
-                val auth = chatGptAuthService.loadState()
-                updateUiState {
-                    if (chatGptAuthRequest === request) {
-                        chatGptAuthState = auth
-                        if (settingsRequest === request) {
-                            settingsFeedback = "退出账号未能保存，请检查本地存储后重试；重启可能恢复旧登录状态。"
-                            settingsFeedbackTone = StatusTone.ERROR
-                            storageWarnings = currentStorageWarnings()
+                            if (!outcome.failed) availableModels = emptyList()
+                            settingsFeedback = outcome.feedback.text
+                            settingsFeedbackTone = outcome.feedback.tone
+                            if (outcome.failed) storageWarnings = currentStorageWarnings()
                         }
                     }
                 }
@@ -962,20 +939,13 @@ class EmbeddedUiController internal constructor(
 
     fun renameSession(sessionId: String, newRawTitle: String) {
         withState {
-            val cleanTitle = newRawTitle.replace('\n', ' ').trim().take(40)
-            if (cleanTitle.isEmpty()) return@withState
-            val exists = chatSessionsState.sessions.any { it.id == sessionId }
-            if (!exists) return@withState
-            val updatedSessions = chatSessionsState.sessions.map { s ->
-                if (s.id == sessionId) s.copy(title = cleanTitle) else s
-            }
-            val updatedState = chatSessionsState.copy(sessions = updatedSessions)
+            val outcome = ChatSessionFlow.rename(chatSessionsState, sessionId, newRawTitle) ?: return@withState
             updateUiState {
-                chatSessionsState = updatedState
-                statusText = "已重命名会话：$cleanTitle"
+                chatSessionsState = outcome.state
+                statusText = "已重命名会话：${outcome.title}"
                 statusTone = StatusTone.NORMAL
             }
-            saveSessionsAsync(updatedState)
+            saveSessionsAsync(outcome.state)
         }
     }
 
@@ -1032,12 +1002,11 @@ class EmbeddedUiController internal constructor(
         withState {
             cancelRunningRequestLocked()
             conversations.clearHistory()
-            val hasRealUserTurn = messages.any { it.role == "user" }
-            val nextId = if (hasRealUserTurn) LocalDataStore.newId() else chatSessionsState.activeSessionId.ifBlank { LocalDataStore.newId() }
+            val updatedState = ChatSessionFlow.startNew(chatSessionsState, messages.any { it.role == "user" })
             updateUiState {
                 isBusy = false
                 queuedPrompts.clear()
-                chatSessionsState = chatSessionsState.copy(activeSessionId = nextId)
+                chatSessionsState = updatedState
                 messages.clear()
                 messages.add(createWelcomeMessage())
                 statusText = "已开启新对话"
@@ -1048,55 +1017,47 @@ class EmbeddedUiController internal constructor(
 
     fun switchSession(sessionId: String) {
         withState {
-            val target = chatSessionsState.sessions.firstOrNull { it.id == sessionId } ?: return@withState
-            if (sessionId == chatSessionsState.activeSessionId && messages.any { it.role == "user" }) return@withState
+            val outcome = ChatSessionFlow.switchTo(chatSessionsState, sessionId, messages.any { it.role == "user" }) ?: return@withState
             cancelRunningRequestLocked()
-            conversations.restoreHistory(target.llmHistory)
-            val updatedState = chatSessionsState.copy(activeSessionId = target.id)
+            conversations.restoreHistory(outcome.target.llmHistory)
             updateUiState {
                 isBusy = false
                 queuedPrompts.clear()
-                chatSessionsState = updatedState
-                applyRestoredMessages(target.displayMessages)
-                statusText = "已切换会话：${target.title}"
+                chatSessionsState = outcome.state
+                applyRestoredMessages(outcome.target.displayMessages)
+                statusText = "已切换会话：${outcome.target.title}"
                 statusTone = StatusTone.NORMAL
             }
-            saveSessionsAsync(updatedState)
+            saveSessionsAsync(outcome.state)
         }
     }
 
     fun deleteSession(sessionId: String) {
         withState {
-            val remaining = chatSessionsState.sessions.filterNot { it.id == sessionId }
-            val deletingActive = chatSessionsState.activeSessionId == sessionId
-            if (deletingActive) {
+            val outcome = ChatSessionFlow.delete(chatSessionsState, sessionId)
+            if (outcome.deletedActive) {
                 cancelRunningRequestLocked()
-                val fallback = remaining.firstOrNull()
-                val nextId = fallback?.id ?: LocalDataStore.newId()
-                val updatedState = ChatSessionsState(activeSessionId = nextId, sessions = remaining)
-                if (fallback != null) {
-                    conversations.restoreHistory(fallback.llmHistory)
+                if (outcome.fallback != null) {
+                    conversations.restoreHistory(outcome.fallback.llmHistory)
                 } else {
                     conversations.clearHistory()
                 }
                 updateUiState {
                     isBusy = false
                     queuedPrompts.clear()
-                    chatSessionsState = updatedState
-                    applyRestoredMessages(fallback?.displayMessages.orEmpty())
+                    chatSessionsState = outcome.state
+                    applyRestoredMessages(outcome.fallback?.displayMessages.orEmpty())
                     statusText = "已删除历史会话"
                     statusTone = StatusTone.NORMAL
                 }
-                saveSessionsAsync(updatedState)
             } else {
-                val updatedState = chatSessionsState.copy(sessions = remaining)
                 updateUiState {
-                    chatSessionsState = updatedState
+                    chatSessionsState = outcome.state
                     statusText = "已删除历史会话"
                     statusTone = StatusTone.NORMAL
                 }
-                saveSessionsAsync(updatedState)
             }
+            saveSessionsAsync(outcome.state)
         }
     }
 
@@ -1119,10 +1080,7 @@ class EmbeddedUiController internal constructor(
         withState {
             cancelRunningRequestLocked()
             conversations.clearHistory()
-            val currentId = chatSessionsState.activeSessionId
-            val remaining = chatSessionsState.sessions.filterNot { it.id == currentId }
-            val nextId = LocalDataStore.newId()
-            val updatedState = ChatSessionsState(activeSessionId = nextId, sessions = remaining)
+            val updatedState = ChatSessionFlow.clearActive(chatSessionsState)
             updateUiState {
                 isBusy = false
                 queuedPrompts.clear()
@@ -1281,42 +1239,14 @@ class EmbeddedUiController internal constructor(
     }
 
     private fun snapshotDisplayMessagesLocked(): List<ChatDisplayMessage> =
-        messages.map {
-            ChatDisplayMessage(
-                it.sender,
-                it.content,
-                it.role,
-                it.playlistCard,
-                it.reasoning,
-                it.timestampMs,
-                it.reasoningDurationMs,
-                it.pendingActions,
-                it.activities
-            )
-        }
+        ChatSessionFlow.snapshotDisplayMessages(messages)
 
     private fun persistActiveSessionAsync(
         llmSnapshot: List<org.json.JSONObject>,
         displaySnapshot: List<ChatDisplayMessage>
     ) = withState {
         if (disposed) return@withState
-        val currentState = chatSessionsState
-        val targetId = currentState.activeSessionId.ifBlank { LocalDataStore.newId() }
-        val existing = currentState.sessions.firstOrNull { it.id == targetId }
-        val title = existing?.title?.takeIf { it.isNotBlank() && it != LocalDataStore.DEFAULT_SESSION_TITLE }
-            ?: LocalDataStore.deriveSessionTitle(displaySnapshot)
-        val updatedSession = ChatSession(
-            id = targetId,
-            title = title,
-            updatedAtMs = System.currentTimeMillis(),
-            llmHistory = llmSnapshot,
-            displayMessages = displaySnapshot
-        )
-        val merged = buildList {
-            add(updatedSession)
-            currentState.sessions.filterNot { it.id == targetId }.forEach(::add)
-        }
-        val nextSessionsState = ChatSessionsState(activeSessionId = targetId, sessions = merged)
+        val nextSessionsState = ChatSessionFlow.upsertActive(chatSessionsState, llmSnapshot, displaySnapshot)
         updateUiState {
             chatSessionsState = nextSessionsState
         }
@@ -1353,16 +1283,8 @@ class EmbeddedUiController internal constructor(
         conversations.awaitIdle(timeoutMs)
     }
 
-    private fun buildPlaylistCard(proposal: PlaylistProposal): PersistedPlaylistCard? {
-        if (proposal.tracks.isEmpty()) return null
-        val title = proposal.title.trim().ifEmpty { "Aura 推荐歌单" }
-        val savedTracks = proposal.tracks.map { SavedPlaylistTrack.fromMediaItem(it.item) }
-        return PersistedPlaylistCard(
-            title = title,
-            description = proposal.description,
-            tracks = savedTracks
-        )
-    }
+    private fun buildPlaylistCard(proposal: PlaylistProposal): PersistedPlaylistCard? =
+        ChatSessionFlow.buildPlaylistCard(proposal)
 
     private fun reloadPresetsAndLibraryMeta(expectedRevision: Long) {
         loadPersonalPreferences()
@@ -1382,7 +1304,7 @@ class EmbeddedUiController internal constructor(
     }
 
     private fun currentStorageWarnings(): List<String> =
-        dataStore.storageWarnings() + listOfNotNull(chatGptAuthService.storageWarning(), sessionSaveWarning,
+        dataStore.storageWarnings() + listOfNotNull(chatGptAccount.storageWarning(), sessionSaveWarning,
             tools.personalPreferences.warning())
 
     private fun loadPersonalPreferences() {
@@ -1399,6 +1321,8 @@ class EmbeddedUiController internal constructor(
             }
         }
     }
+
+    internal fun loadCoverPreview(action: PendingHostAction): String = dataStore.loadCoverPreview(action)
 
     internal fun savePersonalPreferences(expected: List<String>, text: String, onComplete: (Boolean) -> Unit = {}) {
         withState {
@@ -1452,28 +1376,13 @@ class EmbeddedUiController internal constructor(
 
     private fun applyRestoredMessages(displayMessages: List<ChatDisplayMessage>) {
         messages.clear()
-        if (displayMessages.isNotEmpty()) {
-            displayMessages.forEach { m ->
-                messages.add(
-                    UiChatMessage(
-                        id = idGen.getAndIncrement(),
-                        sender = m.sender,
-                        content = m.content,
-                        role = m.role,
-                        playlistCard = m.playlistCard,
-                        reasoning = m.reasoning,
-                        timestampMs = m.timestampMs,
-                        reasoningDurationMs = m.reasoningDurationMs,
-                        activities = m.activities,
-                        pendingActions = m.pendingActions.map { action ->
-                            tools.actionService.find(action.id) ?: action
-                        }
-                    )
-                )
-            }
-        } else {
-            messages.add(createWelcomeMessage())
-        }
+        messages.addAll(
+            ChatSessionFlow.restoreUiMessages(
+                displayMessages = displayMessages,
+                nextId = idGen::getAndIncrement,
+                resolveAction = { action -> tools.actionService.find(action.id) ?: action }
+            )
+        )
     }
 
     private fun appendMessage(sender: String, content: String, role: String) {
@@ -1482,17 +1391,8 @@ class EmbeddedUiController internal constructor(
         }
     }
 
-    private fun createWelcomeMessage(): UiChatMessage = UiChatMessage(
-        id = idGen.getAndIncrement(),
-        sender = "Aura",
-        content = "你好！我是 Aura，已内嵌在 Salt Player 中，可直接读取你的本地曲库与当前播放歌曲。\n" +
-            "你可以问我：\n" +
-            "• 分析一下我的听歌品味\n" +
-            "• 聊聊我现在正在听的这首歌\n" +
-            "• 挑 15 首适合雨天 / 深夜 / 运动的歌（推荐完成后可直接一键加入播放队列并切换为列表循环播放）\n\n" +
-            "点击入口可随时切换，点击左侧任意其他菜单将自动回到对应页面。",
-        role = "assistant"
-    )
+    private fun createWelcomeMessage(): UiChatMessage =
+        ChatSessionFlow.createWelcomeMessage(idGen.getAndIncrement())
 
     /** 用户批准 AI 生成的高风险宿主变更卡片，在后台执行并更新卡片状态。 */
     fun confirmPendingAction(messageId: Long, actionId: String) {
@@ -1537,11 +1437,7 @@ class EmbeddedUiController internal constructor(
                                     pendingActions = msg.pendingActions.map { if (it.id == actionId) replacement else it })
                             }
                         }
-                        chatSessionsState = chatSessionsState.copy(sessions = chatSessionsState.sessions.map { session ->
-                            if (session.id != sessionId) session else session.copy(displayMessages = session.displayMessages.map { msg ->
-                                msg.copy(pendingActions = msg.pendingActions.map { if (it.id == actionId) replacement else it })
-                            })
-                        })
+                        chatSessionsState = ChatSessionFlow.replaceAction(chatSessionsState, sessionId, actionId, replacement)
                     }
                     if (activeSessionId == sessionId) persistActiveSessionAsync(conversations.exportHistory(), snapshotDisplayMessagesLocked())
                     else saveSessionsAsync(chatSessionsState)
@@ -1560,16 +1456,19 @@ class EmbeddedUiController internal constructor(
         val actions = listOfNotNull(result.pendingAction)
         val content = "定时任务 ${completion.task.id} · ${completion.task.title}" + if (actions.isEmpty()) "\n${result.message}" else ""
         val card = result.proposal?.let(::buildPlaylistCard)
+        val nowMs = System.currentTimeMillis()
+        val role = if (result.ok) "assistant" else "error"
         if (activeSessionId == sessionId) {
-            updateUiState { messages.add(UiChatMessage(idGen.getAndIncrement(), "Aura", content,
-                if (result.ok) "assistant" else "error", playlistCard = card, timestampMs = System.currentTimeMillis(), pendingActions = actions)) }
+            updateUiState {
+                messages.add(UiChatMessage(idGen.getAndIncrement(), "Aura", content, role,
+                    playlistCard = card, timestampMs = nowMs, pendingActions = actions))
+            }
             persistActiveSessionAsync(conversations.exportHistory(), snapshotDisplayMessagesLocked())
         } else {
             // 切换会话后只更新原会话，不能把迟到结果追加到用户正在看的另一会话。
-            val original = chatSessionsState.sessions.firstOrNull { it.id == sessionId } ?: return@withState
-            val updated = original.copy(updatedAtMs = System.currentTimeMillis(), displayMessages = original.displayMessages +
-                ChatDisplayMessage("Aura", content, if (result.ok) "assistant" else "error", card, timestampMs = System.currentTimeMillis(), pendingActions = actions))
-            val next = chatSessionsState.copy(sessions = chatSessionsState.sessions.map { if (it.id == sessionId) updated else it })
+            val displayMsg = ChatDisplayMessage("Aura", content, role, card, timestampMs = nowMs, pendingActions = actions)
+            val next = ChatSessionFlow.appendMessageToStoredSession(chatSessionsState, sessionId, displayMsg, nowMs)
+                ?: return@withState
             updateUiState { chatSessionsState = next }
             saveSessionsAsync(next)
         }
@@ -1583,9 +1482,7 @@ class EmbeddedUiController internal constructor(
         if (current.toolName == "track_cover" && current.status in setOf(PendingHostActionStatus.EXECUTED,
                 PendingHostActionStatus.FAILED, PendingHostActionStatus.UNKNOWN)) updateUiState { artworkRevision++ }
         val visible = messages.any { it.pendingActions.any { pending -> pending.id == action.id } }
-        val stored = chatSessionsState.sessions.any { session ->
-            session.displayMessages.any { it.pendingActions.any { pending -> pending.id == action.id } }
-        }
+        val stored = ChatSessionFlow.hasActionInSessions(chatSessionsState, action.id)
         if (!visible && !stored) return@withState
         // 完整投影服务快照，避免新增逐曲结果、审阅信息后在字段复制中丢失。
         updateUiState {
@@ -1594,12 +1491,7 @@ class EmbeddedUiController internal constructor(
                 if (message.pendingActions.any { it.id == current.id }) messages[index] = message.copy(
                     pendingActions = message.pendingActions.map { if (it.id == current.id) current else it })
             }
-            chatSessionsState = chatSessionsState.copy(sessions = chatSessionsState.sessions.map { session ->
-                session.copy(displayMessages = session.displayMessages.map { message ->
-                    if (message.pendingActions.none { it.id == current.id }) message else message.copy(
-                        pendingActions = message.pendingActions.map { if (it.id == current.id) current else it })
-                })
-            })
+            chatSessionsState = ChatSessionFlow.projectAction(chatSessionsState, current)
         }
         val tone = when (current.status) {
             PendingHostActionStatus.EXECUTED -> StatusTone.SUCCESS

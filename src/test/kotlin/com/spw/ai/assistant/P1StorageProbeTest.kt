@@ -35,7 +35,7 @@ class P1StorageProbeTest {
         val png = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
         image.flush()
         val preview = Base64.getEncoder().encodeToString(png)
-        val report = StringBuilder("previews,jsonBytes,serializeMs,writeMs\n")
+        val report = StringBuilder("previews,jsonBytes,serializeMs,writeMs,loadMs,residentBase64Chars\n")
         for (count in listOf(1, 20, 80)) {
             var jsonBytes = 0
             var writeNs = 0L
@@ -57,9 +57,13 @@ class P1StorageProbeTest {
             val start = System.nanoTime()
             store.saveChatSessions(ChatSessionsState("sample", listOf(ChatSession("sample", "合成样本", 1, emptyList(), messages))))
             val totalNs = System.nanoTime() - start
-            report.append("$count,$jsonBytes,${(totalNs - writeNs) / 1e6},${writeNs / 1e6}\n")
+            val loadStart = System.nanoTime()
             val loaded = store.loadChatSessions().activeSession()!!.displayMessages
-            assertTrue(loaded.all { it.pendingActions.single().coverPreview == preview })
+            val loadNs = System.nanoTime() - loadStart
+            val residentChars = loaded.sumOf { it.pendingActions.single().coverPreview.length }
+            report.append("$count,$jsonBytes,${(totalNs - writeNs) / 1e6},${writeNs / 1e6},${loadNs / 1e6},$residentChars\n")
+            assertTrue(loaded.all { it.pendingActions.single().coverPreview.isEmpty() && it.pendingActions.single().coverPreviewReference.isNotEmpty() })
+            assertTrue(loaded.all { store.loadCoverPreview(it.pendingActions.single()) == preview })
             assertTrue(store.storageWarnings().isEmpty())
         }
         Files.writeString(directory.resolve("measurement.csv"), report)

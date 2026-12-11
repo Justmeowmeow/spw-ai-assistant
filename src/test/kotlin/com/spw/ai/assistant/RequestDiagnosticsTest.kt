@@ -130,6 +130,7 @@ class RequestDiagnosticsTest {
             "question" to listOf(Call()),
             "playlist" to listOf(Call("search_tracks"), Call("propose_playlist", """{"title":"合成歌单","track_indices":[1]}"""), Call()),
             "read_only_query" to listOf(Call("search_tracks"), Call()),
+            "structured_query" to listOf(Call("get_metadata_genres"), Call()),
             "preference_preview" to listOf(Call("personal_preferences", """{"action":"remember","rule":"推荐合成曲目"}"""), Call()),
             "rejected_action" to listOf(Call("control_playback", """{"action":"invalid"}"""), Call())
         )
@@ -164,6 +165,9 @@ class RequestDiagnosticsTest {
                 library.ensureLoaded()
                 var writes = 0
                 val host = object : AuraHostActions by SpwAuraHostActions {
+                    override fun readMetadataGenres() = Result.success((1..50).map {
+                        HostMetadataGenre("Genre-$it", listOf("流派-$it", "Alias-$it"))
+                    })
                     override fun playTracks(tracks: List<SavedPlaylistTrack>, startIndex: Int, ensureListLoop: Boolean): Result<QueuePlayOutcome> {
                         writes++
                         return Result.success(QueuePlayOutcome(tracks.size))
@@ -200,6 +204,25 @@ class RequestDiagnosticsTest {
                     assertTrue(registry.personalPreferences.load().isEmpty(), "生成预览不能写入偏好")
                     assertEquals(0, writes, "诊断和推荐不能触发真实播放或其他写入")
                     val bodies = wire.get(5, TimeUnit.SECONDS)
+                    if (scenario == "structured_query") {
+                        assertEquals(2, bodies.size, "精简工具回执不能增加模型请求")
+                        val body = bodies.last().second
+                        val items = body.getJSONArray(if (protocol == "responses") "input" else "messages")
+                        val records = (0 until items.length()).map { items.getJSONObject(it) }
+                        val receipt = when (protocol) {
+                            "responses" -> records.last { it.optString("type") == "function_call_output" }.getString("output")
+                            "anthropic" -> records.mapNotNull { it.optJSONArray("content") }.flatMap { blocks ->
+                                (0 until blocks.length()).map { blocks.getJSONObject(it) }
+                            }.last { it.optString("type") == "tool_result" }.getString("content")
+                            else -> records.last { it.optString("role") == "tool" }.getString("content")
+                        }
+                        assertTrue(receipt.startsWith('{'), "$protocol structured receipt: $receipt")
+                        val json = JSONObject(receipt)
+                        assertEquals(50, json.getJSONArray("genres").length())
+                        assertEquals("流派-50", json.getJSONArray("genres").getJSONObject(49).getJSONArray("aliases").getString(0))
+                        assertEquals(json.toString(), receipt, "三种协议均使用无损紧凑回执")
+                        assertEquals(18, ToolPhase.MAX_ROUNDS)
+                    }
                     val actual = report ?: metrics.report(protocol, "returned")
                     assertEquals(bodies.sumOf { it.first }.toLong(), actual.getLong("request_body_bytes"))
                     assertEquals(bodies.size, actual.getInt("http_attempts"))

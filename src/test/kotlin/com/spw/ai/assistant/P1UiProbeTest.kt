@@ -24,9 +24,6 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class P1UiProbeTest {
-    private fun palette(dark: Boolean = false): SpwPalette = Class.forName("com.spw.ai.assistant.AiThemeKt")
-        .getDeclaredField(if (dark) "DarkSpwPalette" else "LightSpwPalette").apply { isAccessible = true }.get(null) as SpwPalette
-
     internal class Harness(size: IntSize, density: Float = 1f) : AutoCloseable {
         val owners = mutableListOf<SemanticsOwner>()
         val frames = FrameRecomposer(Dispatchers.Unconfined)
@@ -97,8 +94,8 @@ class P1UiProbeTest {
                     assertTrue(h.text(text).boundsInRoot.top >= h.text(header).boundsInRoot.bottom)
                 }
                 h.scene.setContent {
-                    CompositionLocalProvider(LocalAuraReducedMotion provides true) {
-                        ChatBubble(message, palette(dark), isStreaming = streaming, onPlayPlaylist = { _, _ -> })
+                    TestSaltTheme(dark = dark) { palette ->
+                        ChatBubble(message, palette, isStreaming = streaming, onPlayPlaylist = { _, _ -> })
                     }
                 }
                 publish()
@@ -187,9 +184,9 @@ class P1UiProbeTest {
                     node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
                 }
                 h.scene.setContent {
-                    CompositionLocalProvider(LocalAuraReducedMotion provides reducedMotion) {
-                        Box(Modifier.fillMaxSize().background(palette(dark).canvasBg)) {
-                            ChatBubble(message, palette(dark), isStreaming = streaming, onPlayPlaylist = { _, _ -> })
+                    TestSaltTheme(dark = dark, reducedMotion = reducedMotion) { palette ->
+                        Box(Modifier.fillMaxSize().background(palette.canvasBg)) {
+                            ChatBubble(message, palette, isStreaming = streaming, onPlayPlaylist = { _, _ -> })
                         }
                     }
                 }
@@ -237,8 +234,8 @@ class P1UiProbeTest {
         val played = mutableListOf<Int>()
         Harness(IntSize(740, 600)).use { h ->
             h.scene.setContent {
-                CompositionLocalProvider(LocalAuraReducedMotion provides true) {
-                    PlaylistActionBanner(card, palette(), onPlayAt = played::add, messageId = 1L)
+                TestSaltTheme { palette ->
+                    PlaylistActionBanner(card, palette, onPlayAt = played::add, messageId = 1L)
                 }
             }
             repeat(4) { h.frame() }
@@ -264,8 +261,8 @@ class P1UiProbeTest {
             val tracks = (0 until count).map { SavedPlaylistTrack("$it", "Track $it", "Artist", "Album", "", "C:/Synthetic/$it.flac") }
             Harness(IntSize(740, 680)).use { h ->
                 h.scene.setContent {
-                    CompositionLocalProvider(LocalAuraReducedMotion provides true) {
-                        PlaylistActionBanner(PersistedPlaylistCard("Same title", "Synthetic", tracks), palette(),
+                    TestSaltTheme { palette ->
+                        PlaylistActionBanner(PersistedPlaylistCard("Same title", "Synthetic", tracks), palette,
                             onPlayAt = { played = it }, messageId = messageId)
                     }
                 }
@@ -297,7 +294,11 @@ class P1UiProbeTest {
             val size = IntSize((320 * scale).toInt(), (600 * scale).toInt())
             var discard = 0
             Harness(size, scale).use { h ->
-                h.scene.setContent { UnsavedChangesConfirmDialog(palette(dark), {}, { discard++ }, {}) }
+                h.scene.setContent {
+                    TestSaltTheme(dark = dark, reducedMotion = false) { palette ->
+                        UnsavedChangesConfirmDialog(palette, {}, { discard++ }, {})
+                    }
+                }
                 h.frame()
                 for (label in listOf("继续编辑", "放弃修改", "保存并关闭")) {
                     val bounds = h.text(label).boundsInRoot
@@ -315,8 +316,8 @@ class P1UiProbeTest {
         var message by mutableStateOf(UiChatMessage(1, "Aura", "先查询本地曲库。", "assistant"))
         Harness(IntSize(740, 450)).use { h ->
             h.scene.setContent {
-                CompositionLocalProvider(LocalAuraReducedMotion provides true) {
-                    ChatBubble(message, palette(), isStreaming = true, onPlayPlaylist = { _, _ -> })
+                TestSaltTheme { palette ->
+                    ChatBubble(message, palette, isStreaming = true, onPlayPlaylist = { _, _ -> })
                 }
             }
             h.frame()
@@ -350,7 +351,11 @@ class P1UiProbeTest {
                 val size = IntSize((320 * scale).toInt(), (700 * scale).toInt())
                 Harness(size, scale).use { h ->
                     var dismissed = 0
-                    h.scene.setContent { EmbeddedSettingsModal(controller, palette(dark), { dismissed++ }) }
+                    h.scene.setContent {
+                        TestSaltTheme(dark = dark, reducedMotion = false) { palette ->
+                            EmbeddedSettingsModal(controller, palette, { dismissed++ })
+                        }
+                    }
                     h.frame()
                     for (label in listOf("关闭", "保存并启用")) {
                         val bounds = h.text(label).boundsInRoot
@@ -375,8 +380,10 @@ class P1UiProbeTest {
             }
             Harness(IntSize(740, 450)).use { h ->
                 h.scene.setContent {
-                    CompositionLocalProvider(LocalClipboard provides manager) {
-                        ChatBubble(UiChatMessage(1, "Aura", "Alpha Beta Gamma", role), palette(), onPlayPlaylist = { _, _ -> })
+                    TestSaltTheme(reducedMotion = false) { palette ->
+                        CompositionLocalProvider(LocalClipboard provides manager) {
+                            ChatBubble(UiChatMessage(1, "Aura", "Alpha Beta Gamma", role), palette, onPlayPlaylist = { _, _ -> })
+                        }
                     }
                 }
                 h.frame()
@@ -416,10 +423,12 @@ class P1UiProbeTest {
             val received = mutableListOf<Pair<String, String>>()
             Harness(IntSize(740, 450)).use { h ->
                 h.scene.setContent {
-                    CompositionLocalProvider(LocalClipboard provides manager, LocalAuraReducedMotion provides true) {
-                        ChatBubble(UiChatMessage(42, "Aura", "Alpha Beta Gamma", role), palette(dark),
-                            onQuote = { selected, comment -> received += selected to comment },
-                            onPlayPlaylist = { _, _ -> error("Quoting must not play music") })
+                    TestSaltTheme(dark = dark) { palette ->
+                        CompositionLocalProvider(LocalClipboard provides manager) {
+                            ChatBubble(UiChatMessage(42, "Aura", "Alpha Beta Gamma", role), palette,
+                                onQuote = { selected, comment -> received += selected to comment },
+                                onPlayPlaylist = { _, _ -> error("Quoting must not play music") })
+                        }
                     }
                 }
                 repeat(4) { h.frame() }
@@ -515,8 +524,7 @@ class P1UiProbeTest {
             try {
                 Harness(IntSize(900, 600)).use { h ->
                     h.scene.setContent {
-                        val colors = palette(dark)
-                        CompositionLocalProvider(LocalAuraReducedMotion provides true) {
+                        TestSaltTheme(dark = dark) { colors ->
                             androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(colors.canvasBg)) {
                                 Box(Modifier.weight(1f)) {
                                     ChatBubble(UiChatMessage(72, "Aura", "这份歌单偏向轻快、温暖的旋律，适合午后放松。", "assistant"), colors,

@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,8 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -43,6 +42,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.ItemDivider
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -67,18 +69,10 @@ internal fun SessionHistoryMenu(
         filterChatSessions(sessions, searchQuery)
     }
 
-    Column(
-        modifier = modifier
-            .width(316.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.popupBg)
-            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
-            .padding(vertical = 8.dp)
+    AuraPopupMenuSurface(
+        palette = palette,
+        modifier = modifier.width(316.dp),
+        contentPadding = PaddingValues(vertical = 7.dp)
     ) {
         Row(
             modifier = Modifier
@@ -87,27 +81,23 @@ internal fun SessionHistoryMenu(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BasicText(
+            Text(
                 text = "历史会话${if (sessions.isNotEmpty()) " (${sessions.size})" else ""}",
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                color = palette.textSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = palette.fontFamily
             )
             val newInteraction = remember { MutableInteractionSource() }
             val newHovered by newInteraction.collectIsHoveredAsState()
-            BasicText(
+            Text(
                 text = "+ 新对话",
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = if (newHovered) palette.textPrimary else palette.accentText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                ),
+                color = if (newHovered) palette.textPrimary else palette.accentText,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = palette.fontFamily,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
+                    .clip(SaltTheme.shapes.small)
                     .hoverable(interactionSource = newInteraction)
                     .clickable(onClick = onNewSession)
                     .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -119,9 +109,9 @@ internal fun SessionHistoryMenu(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(SaltTheme.shapes.medium)
                     .background(palette.inputBg)
-                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(8.dp))
+                    .border(1.dp, palette.borderSubtle, SaltTheme.shapes.medium)
                     .padding(horizontal = 9.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -129,13 +119,11 @@ internal fun SessionHistoryMenu(
                 SearchGlassIcon(color = palette.textMuted, size = 12.dp)
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (searchQuery.isEmpty()) {
-                        BasicText(
+                        Text(
                             text = "搜索会话标题或对话内容...",
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = palette.textMuted,
-                                fontSize = 11.5.sp
-                            ),
+                            color = palette.textMuted,
+                            fontSize = 11.5.sp,
+                            fontFamily = palette.fontFamily,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -157,7 +145,7 @@ internal fun SessionHistoryMenu(
                     Box(
                         modifier = Modifier
                             .size(16.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(SaltTheme.shapes.small)
                             .clickable { searchQuery = "" },
                         contentAlignment = Alignment.Center
                     ) {
@@ -168,12 +156,7 @@ internal fun SessionHistoryMenu(
         }
 
         Spacer(Modifier.height(3.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(palette.borderSubtle)
-        )
+        ItemDivider(color = palette.borderSubtle, startIndent = 0.dp)
 
         if (filteredSessions.isEmpty()) {
             Box(
@@ -182,13 +165,11 @@ internal fun SessionHistoryMenu(
                     .padding(horizontal = 14.dp, vertical = 20.dp),
                 contentAlignment = Alignment.Center
             ) {
-                BasicText(
+                Text(
                     text = if (sessions.isEmpty()) "暂无已保存的历史会话" else "未找到匹配的历史会话",
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textMuted,
-                        fontSize = 12.sp
-                    )
+                    color = palette.textMuted,
+                    fontSize = 12.sp,
+                    fontFamily = palette.fontFamily
                 )
             }
         } else {
@@ -197,7 +178,7 @@ internal fun SessionHistoryMenu(
                     .fillMaxWidth()
                     .heightIn(max = 320.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 4.dp, vertical = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 filteredSessions.forEach { session ->
@@ -210,23 +191,13 @@ internal fun SessionHistoryMenu(
                     val delInteraction = remember(session.id) { MutableInteractionSource() }
                     val delHovered by delInteraction.collectIsHoveredAsState()
 
-                    val rowBg = when {
-                        isRenaming -> palette.subtleBg
-                        rowHovered -> palette.hoverBg
-                        isActive -> palette.subtleBg
-                        else -> Color.Transparent
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(rowBg)
-                            .hoverable(interactionSource = rowInteraction)
-                            .clickable(enabled = !isRenaming) { onSelect(session.id) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    AuraPopupMenuRow(
+                        palette = palette,
+                        onClick = { onSelect(session.id) },
+                        enabled = !isRenaming,
+                        selected = isActive || isRenaming,
+                        interactionSource = rowInteraction,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                     ) {
                         Row(
                             modifier = Modifier.weight(1f),
@@ -252,9 +223,9 @@ internal fun SessionHistoryMenu(
                                     cursorBrush = SolidColor(if (palette.isDark) Color.White else palette.accent),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(SaltTheme.shapes.medium)
                                         .background(palette.inputBg)
-                                        .border(1.dp, palette.accentBorder, RoundedCornerShape(6.dp))
+                                        .border(1.dp, palette.accentBorder, SaltTheme.shapes.medium)
                                         .padding(horizontal = 7.dp, vertical = 4.dp)
                                         .onPreviewKeyEvent { event ->
                                             if (event.type == KeyEventType.KeyDown) {
@@ -282,14 +253,12 @@ internal fun SessionHistoryMenu(
                                 )
                             } else {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    BasicText(
+                                    Text(
                                         text = session.title.ifBlank { LocalDataStore.DEFAULT_SESSION_TITLE },
-                                        style = TextStyle(
-                                            fontFamily = palette.fontFamily,
-                                            color = palette.textPrimary,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
-                                        ),
+                                        color = palette.textPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontFamily = palette.fontFamily,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -298,13 +267,11 @@ internal fun SessionHistoryMenu(
                                         append(formatSessionTime(session.updatedAtMs))
                                         if (turnCount > 0) append(" · $turnCount 轮")
                                     }
-                                    BasicText(
+                                    Text(
                                         text = meta,
-                                        style = TextStyle(
-                                            fontFamily = palette.fontFamily,
-                                            color = palette.textMuted,
-                                            fontSize = 11.sp
-                                        ),
+                                        color = palette.textMuted,
+                                        fontSize = 11.sp,
+                                        fontFamily = palette.fontFamily,
                                         maxLines = 1
                                     )
                                 }
@@ -320,7 +287,7 @@ internal fun SessionHistoryMenu(
                                 Box(
                                     modifier = Modifier
                                         .size(22.dp)
-                                        .clip(RoundedCornerShape(5.dp))
+                                        .clip(SaltTheme.shapes.small)
                                         .background(palette.accentSoft)
                                         .clickable {
                                             val trimmed = renameDraft.trim()
@@ -336,7 +303,7 @@ internal fun SessionHistoryMenu(
                                 Box(
                                     modifier = Modifier
                                         .size(22.dp)
-                                        .clip(RoundedCornerShape(5.dp))
+                                        .clip(SaltTheme.shapes.small)
                                         .clickable { renamingSessionId = null },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -352,7 +319,7 @@ internal fun SessionHistoryMenu(
                                 Box(
                                     modifier = Modifier
                                         .size(22.dp)
-                                        .clip(RoundedCornerShape(5.dp))
+                                        .clip(SaltTheme.shapes.small)
                                         .background(if (renameHovered) palette.subtleBg else Color.Transparent)
                                         .hoverable(interactionSource = renameInteraction)
                                         .clickable {
@@ -369,7 +336,7 @@ internal fun SessionHistoryMenu(
                                 Box(
                                     modifier = Modifier
                                         .size(22.dp)
-                                        .clip(RoundedCornerShape(5.dp))
+                                        .clip(SaltTheme.shapes.small)
                                         .background(if (delHovered) palette.errorSoft else Color.Transparent)
                                         .hoverable(interactionSource = delInteraction)
                                         .clickable { onDelete(session.id) },

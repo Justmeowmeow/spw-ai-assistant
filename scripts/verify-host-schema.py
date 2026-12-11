@@ -51,8 +51,8 @@ def host_ddl(archive):
 
 def source_queries(root):
     queries = []
-    for name in ('SpwHostDataBridge.kt', 'SpwLibraryMaintenanceBridge.kt'):
-        text = (root / 'src/main/kotlin/com/spw/ai/assistant' / name).read_text(encoding='utf-8')
+    for path in sorted((root / 'src/main/kotlin').rglob('*.kt')):
+        text = path.read_text(encoding='utf-8')
         for match in re.finditer(r'"""(.*?)"""|"((?:SELECT|UPDATE|DELETE|INSERT) [^"\n]*)"', text, re.S):
             value = (match.group(1) or match.group(2)).strip()
             if value.startswith(('SELECT ', 'UPDATE ', 'DELETE ', 'INSERT ')):
@@ -112,6 +112,15 @@ def verify(ddl, queries):
             pass
         else:
             raise AssertionError('Missing schema column was not detected')
+    with database(ddl) as db:
+        db.execute('ALTER TABLE Folder RENAME COLUMN customName TO missingCustomName')
+        query = next(q for q in queries if q.startswith('SELECT vri, addedTime'))
+        try:
+            db.execute('EXPLAIN ' + query)
+        except sqlite3.OperationalError:
+            pass
+        else:
+            raise AssertionError('Missing Folder column was not detected')
 
 
 def main():
@@ -125,7 +134,7 @@ def main():
         digest = hashlib.file_digest(archive, 'sha256').hexdigest()
     print(json.dumps({'result': 'PASS', 'archiveSha256': digest,
                       'roomStatements': len(ddl), 'sourceQueries': len(queries),
-                      'syntheticChecks': ['scope join', 'removed filter', 'guarded relocation', 'favorite identity', 'missing column rejected']}, indent=2))
+                      'syntheticChecks': ['scope join', 'removed filter', 'guarded relocation', 'favorite identity', 'missing column rejected', 'missing Folder column rejected']}, indent=2))
 
 
 if __name__ == '__main__':

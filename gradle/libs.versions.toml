@@ -2,6 +2,7 @@
 kotlin = "2.4.20"
 spw-workshop-api = "0.1.0-dev25"
 jetbrains-compose-multiplatform = "1.13.0"
+salt-ui = "3.1.0"
 org-json = "20250107"
 
 [libraries]
@@ -9,6 +10,7 @@ spw-workshop-api = { group = "com.github.Moriafly", name = "spw-workshop-api", v
 compose-runtime = { group = "org.jetbrains.compose.runtime", name = "runtime", version.ref = "jetbrains-compose-multiplatform" }
 compose-foundation = { group = "org.jetbrains.compose.foundation", name = "foundation", version.ref = "jetbrains-compose-multiplatform" }
 compose-ui = { group = "org.jetbrains.compose.ui", name = "ui", version.ref = "jetbrains-compose-multiplatform" }
+salt-ui = { group = "io.github.moriafly", name = "salt-ui", version.ref = "salt-ui" }
 org-json = { group = "org.json", name = "json", version.ref = "org-json" }
 
 [plugins]

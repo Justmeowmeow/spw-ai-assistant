@@ -1,5 +1,6 @@
 package com.spw.ai.assistant
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,7 +12,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
@@ -31,6 +34,25 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+
+/** 隐藏底层宿主内容并阻断键盘焦点进入（Tab / 方向键不会穿透到不可见的 SPW 页面）。 */
+internal fun Modifier.isolateHiddenHostFocus(hidden: Boolean): Modifier =
+    if (!hidden) {
+        this
+    } else {
+        this.alpha(0f)
+            .focusProperties {
+                canFocus = false
+                onEnter = { cancelFocusChange() }
+            }
+            .focusGroup()
+    }
+
+/** 将键盘焦点遍历限制在当前浮层内，防止 Tab / 方向键逃逸到底层宿主控件。 */
+internal fun Modifier.trapOverlayFocus(): Modifier =
+    this.focusProperties {
+        onExit = { cancelFocusChange() }
+    }.focusGroup()
 
 /** 放在内容之前，只接收空白处的事件；祖先消费移动事件会取消子控件的点击和拖动。 */
 @Composable

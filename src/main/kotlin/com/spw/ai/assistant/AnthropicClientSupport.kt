@@ -52,7 +52,8 @@ internal class AnthropicSseAccumulator {
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit = {},
         onReasoningDelta: (String) -> Unit = {},
-        onUsage: (JSONObject) -> Unit = {}
+        onUsage: (JSONObject) -> Unit = {},
+        onWebSearch: () -> Unit = {}
     ): Boolean {
         val trimmed = data.trim()
         if (trimmed.isEmpty()) return false
@@ -67,6 +68,12 @@ internal class AnthropicSseAccumulator {
                 val block = event.optJSONObject("content_block") ?: return false
                 blocksByIndex[index] = JSONObject(block.toString())
                 when (block.optString("type", "")) {
+                    "server_tool_use" -> {
+                        if (block.optString("name", "") == ProviderWebSearch.ANTHROPIC_WEB_SEARCH_NAME) {
+                            onWebSearch()
+                        }
+                    }
+
                     "tool_use" -> {
                         val b = toolUsesByIndex.getOrPut(index) { ToolUseBuilder() }
                         val id = block.optString("id", "")
@@ -285,13 +292,15 @@ internal class AnthropicRunner(
         onDraft: (String) -> Unit = {}
     ): LoopReply {
         val workingMessages = buildAnthropicInitialMessages(historyMessages, userMessage)
-        val tools = convertToolsToAnthropicFormat(toolRegistry.buildChatCompletionToolsSchema())
+        val baseTools = convertToolsToAnthropicFormat(toolRegistry.buildChatCompletionToolsSchema())
+        var webSearchEnabled = true
         val phase = ToolPhase(transport.diagnostics)
         val allReasoning = StringBuilder()
 
         for (round in 1..ToolPhase.MAX_ROUNDS) {
             transport.checkCancelled(isCancelled)
             onStatus(if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
+            val tools = if (webSearchEnabled) ProviderWebSearch.appendAnthropicWebSearch(baseTools) else baseTools
             val body = JSONObject()
                 .put("model", settings.model)
                 .put("max_tokens", DEFAULT_MAX_TOKENS)
@@ -302,6 +311,7 @@ internal class AnthropicRunner(
             applyAnthropicThinking(body, settings.effectiveReasoningEffort)
 
             var roundReasoningStarted = false
+            var roundWebSearchReported = false
             val result = postMessagesStream(
                 settings = settings,
                 body = body,
@@ -317,6 +327,14 @@ internal class AnthropicRunner(
                     allReasoning.append(piece)
                     onReasoningDelta(piece)
                 },
+                onWebSearch = {
+                    onStatus("正在联网搜索...")
+                    if (!roundWebSearchReported) {
+                        roundWebSearchReported = true
+                        onActivity(ConversationActivity("联网搜索", "web_search_$round", ProviderWebSearch.ANTHROPIC_WEB_SEARCH_NAME, ActivityStatus.COMPLETE))
+                    }
+                },
+                onWebSearchDisabled = { webSearchEnabled = false },
                 isCancelled = isCancelled
             )
             transport.checkCancelled(isCancelled)
@@ -365,6 +383,8 @@ internal class AnthropicRunner(
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit,
         onReasoningDelta: (String) -> Unit,
+        onWebSearch: () -> Unit = {},
+        onWebSearchDisabled: () -> Unit = {},
         isCancelled: () -> Boolean
     ): AnthropicStreamResult {
         val endpoint = resolveAnthropicMessagesEndpoint(settings.effectiveBaseUrl())
@@ -387,6 +407,23 @@ internal class AnthropicRunner(
 
             if (status !in 200..299) {
                 val errBody = transport.readResponseBody(conn, status)
+                if ((status in 400..422 || status == 403) && ProviderWebSearch.hasAnthropicWebSearch(body) &&
+                    ProviderWebSearch.isWebSearchCompatibilityError(status, errBody)) {
+                    onWebSearchDisabled()
+                    val stripped = ProviderWebSearch.stripAnthropicWebSearch(body)
+                    transport.diagnostics?.compatibilityRetry()
+                    transport.finishRequest(conn)
+                    return postMessagesStream(
+                        settings = settings,
+                        body = stripped,
+                        onDelta = onDelta,
+                        onReasoning = onReasoning,
+                        onReasoningDelta = onReasoningDelta,
+                        onWebSearch = onWebSearch,
+                        onWebSearchDisabled = onWebSearchDisabled,
+                        isCancelled = isCancelled
+                    )
+                }
                 val errMsg = transport.extractErrorMessage(errBody).ifBlank { "HTTP $status" }
                 throw IllegalStateException("Claude 请求失败（$status）：$errMsg")
             }
@@ -418,7 +455,7 @@ internal class AnthropicRunner(
                         val done = accumulator.acceptDataLine(data, { piece ->
                             transport.receivedText(conn, piece)
                             onDelta(piece)
-                        }, onReasoning, onReasoningDelta, { usage -> transport.recordUsage(conn, usage, "anthropic") })
+                        }, onReasoning, onReasoningDelta, { usage -> transport.recordUsage(conn, usage, "anthropic") }, onWebSearch)
                         if (done) break
                     }
                 }

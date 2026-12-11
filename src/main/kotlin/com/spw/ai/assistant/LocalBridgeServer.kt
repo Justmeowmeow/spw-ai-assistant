@@ -43,6 +43,7 @@ internal class LocalBridgeServer(
 ) {
     init { require(maxConnections > 0) }
     private val clients = ConcurrentHashMap.newKeySet<Socket>()
+    private val coverPreviews = CoverPreviewStore(dataDir.resolve("cover-previews"))
     private val running = AtomicBoolean(false)
     @Volatile private var closed = false
     @Volatile
@@ -382,7 +383,7 @@ internal class LocalBridgeServer(
                                                 .put("title", act.title)
                                                 .put("summary", act.summary)
                                                 .put("status", act.status.name.lowercase()).put("result_message", act.resultMessage)
-                                                .put("review_details", act.reviewDetails).put("cover_preview_base64", act.coverPreview)
+                                                .put("review_details", act.reviewDetails).put("cover_preview_base64", coverPreview(act))
                                                 .put("metadata_preview", metadataPreviewJson(act.metadataPreview))
                                                 .put("metadata_result", act.metadataResult?.let(::metadataResultJson))
                                         )
@@ -508,7 +509,7 @@ internal class LocalBridgeServer(
                 response.put("pending_action", JSONObject()
                     .put("id", action.id).put("tool", action.toolName).put("title", action.title)
                     .put("summary", action.summary).put("status", action.status.name.lowercase())
-                    .put("review_details", action.reviewDetails).put("cover_preview_base64", action.coverPreview)
+                    .put("review_details", action.reviewDetails).put("cover_preview_base64", coverPreview(action))
                     .put("metadata_preview", metadataPreviewJson(action.metadataPreview))
                     .put("metadata_result", action.metadataResult?.let(::metadataResultJson))
                     .put("result_message", action.resultMessage)
@@ -518,6 +519,9 @@ internal class LocalBridgeServer(
             }
             result.proposal?.let { response.put("proposal", proposalToJson(it)) }
         }
+
+    private fun coverPreview(action: PendingHostAction): String =
+        action.coverPreview.ifEmpty { coverPreviews.load(action.coverPreviewReference) }
 
     private fun proposalToJson(p: PlaylistProposal): JSONObject {
         val arr = JSONArray()

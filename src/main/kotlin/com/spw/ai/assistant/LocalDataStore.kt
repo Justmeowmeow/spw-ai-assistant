@@ -81,7 +81,7 @@ class LocalDataStore(
         val presets = it.optJSONArray("presets")
         presets != null && presets.length() > 0 && isObjectArray(presets)
     }
-    private val chatDocument = VersionedJsonDocument(chatHistoryFile, CHAT_SCHEMA_VERSION, fileAccess) {
+    private val chatDocument = VersionedJsonDocument(chatHistoryFile, CHAT_SCHEMA_VERSION, fileAccess, prettyPrint = false) {
         val sessions = it.optJSONArray("sessions")
         if (it.has("sessions")) sessions != null && isObjectArray(sessions) &&
             (0 until sessions.length()).all { index -> isHistoryObject(sessions.getJSONObject(index)) }
@@ -229,6 +229,9 @@ class LocalDataStore(
     }
 
     // -------------------- Chat History & Multi-Session --------------------
+
+    internal fun loadCoverPreview(action: PendingHostAction): String =
+        action.coverPreview.ifEmpty { coverPreviews.load(action.coverPreviewReference) }
 
     fun loadChatSessions(): ChatSessionsState {
         val obj = (chatDocument.load() as? JsonLoadResult.Loaded)?.value
@@ -461,7 +464,7 @@ class LocalDataStore(
             add(PendingHostAction(obj.optString("id", newId()), obj.optString("toolName", ""),
                 obj.optString("title", "历史操作"), obj.optString("summary", ""), "", status, message,
                 parseMetadataPreview(obj.optJSONArray("metadataPreview")), parseMetadataResult(obj.optJSONObject("metadataResult")),
-                obj.optString("reviewDetails"), if (obj.has("coverPreviewRef")) coverPreviews.load(obj.optString("coverPreviewRef")) else obj.optString("coverPreview"), obj.optString("coverPreviewRef")))
+                obj.optString("reviewDetails"), if (obj.has("coverPreviewRef")) "" else obj.optString("coverPreview"), obj.optString("coverPreviewRef")))
         }
     }
 

@@ -55,6 +55,9 @@ jobs:
       - name: Run offline CLI and MCP contract tests
         run: python -B -m unittest discover -s cli -p 'test_*.py'
 
+      - name: Check SQL source coverage fixtures
+        run: python -B -m unittest discover -s scripts -p 'test_*.py'
+
       - name: Package corresponding source and standalone CLI
         run: |
           ./scripts/package-clean-source.ps1
@@ -64,7 +67,7 @@ jobs:
           }
 
       - name: Record host verification boundary
-        run: Write-Output "Public CI has no SPW archive; full host ABI and symbol checks require local verify-abi.ps1 -RequireHost."
+        run: Write-Output "Public CI has no SPW archive; ABI, host symbols, Room SQL and browsing routes require local verify-abi.ps1 -RequireHost."
 
       - name: Upload .spmod artifact
         uses: actions/upload-artifact@v4

@@ -1,5 +1,7 @@
 package com.spw.ai.assistant
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,19 +11,18 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,14 +30,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.Card
+import com.moriafly.salt.ui.ItemDivider
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
+import com.moriafly.salt.ui.dialog.DialogDefaults
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 internal fun ModelPickerSection(
     model: String,
@@ -60,30 +70,33 @@ internal fun ModelPickerSection(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(SaltTheme.shapes.large)
                 .background(if (triggerHovered) palette.hoverBg else palette.subtleBg)
                 .border(
-                    1.dp,
-                    if (expanded) palette.accentBorder else palette.border,
-                    RoundedCornerShape(10.dp)
+                    width = if (expanded) 1.dp else Dp.Hairline,
+                    color = if (expanded) palette.accentBorder else palette.border,
+                    shape = SaltTheme.shapes.large
                 )
                 .hoverable(interactionSource = triggerInteraction)
-                .clickable(onClick = onToggleExpanded)
+                .clickable(
+                    interactionSource = triggerInteraction,
+                    indication = LocalIndication.current,
+                    role = Role.DropdownList,
+                    onClick = onToggleExpanded
+                )
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BasicText(
+            Text(
                 text = if (settingsBusy && expanded) {
                     "正在拉取模型列表..."
                 } else {
                     model.ifBlank { defaultModel }
                 },
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textPrimary,
-                    fontSize = 13.sp
-                ),
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                fontFamily = palette.fontFamily,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -105,82 +118,77 @@ internal fun ModelPickerSection(
             }
         }.distinct()
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.popupBg)
-                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                .padding(vertical = 6.dp, horizontal = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        AuraPopupMenuSurface(
+            palette = palette,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = 5.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BasicText(
+                Text(
                     text = if (availableModels.isNotEmpty()) {
                         "已拉取 ${availableModels.size} 个模型（点击即启用）"
                     } else {
                         "默认模型（点右侧刷新从接口拉取全部）"
                     },
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textMuted,
-                        fontSize = 11.sp
-                    )
+                    color = palette.textMuted,
+                    fontSize = 11.sp,
+                    fontFamily = palette.fontFamily
                 )
-                BasicText(
+                Text(
                     text = if (settingsBusy) "拉取中..." else "刷新列表",
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.accentText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
+                    color = palette.accentText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = palette.fontFamily,
                     modifier = Modifier.clickable(onClick = onRefreshModels)
                 )
             }
+
+            ItemDivider(
+                modifier = Modifier.padding(vertical = 3.dp),
+                color = palette.borderSubtle,
+                startIndent = 0.dp
+            )
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 220.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 mergedModels.forEach { m ->
                     val selected = m == model
-                    val rowInteraction = remember { MutableInteractionSource() }
-                    val rowHovered by rowInteraction.collectIsHoveredAsState()
-                    val rowBg = when {
-                        selected -> palette.sidebarSelectedBg
-                        rowHovered -> palette.hoverBg
-                        else -> Color.Transparent
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(rowBg)
-                            .hoverable(interactionSource = rowInteraction)
-                            .clickable { onSelectModel(m) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    val rowInteraction = remember(m) { MutableInteractionSource() }
+                    AuraPopupMenuRow(
+                        palette = palette,
+                        onClick = { onSelectModel(m) },
+                        selected = selected,
+                        role = Role.RadioButton,
+                        interactionSource = rowInteraction,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                     ) {
-                        BasicText(
+                        Text(
                             text = m,
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = palette.textPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
-                            ),
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontFamily = palette.fontFamily,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (selected) {
+                            Spacer(Modifier.width(8.dp))
+                            CheckMarkIcon(color = palette.accentText, size = 13.dp)
+                        }
                     }
                 }
             }
@@ -188,6 +196,7 @@ internal fun ModelPickerSection(
     }
 }
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 internal fun ChatGptAuthCard(
     authState: ChatGptAuthState,
@@ -231,16 +240,19 @@ internal fun ChatGptAuthCard(
         else -> palette.accentText
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(cardBg)
-            .border(1.dp, cardBorder, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SaltTheme.shapes.large,
+        color = cardBg,
+        border = BorderStroke(if (authBusy || signedIn) 1.dp else Dp.Hairline, cardBorder)
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
@@ -249,7 +261,7 @@ internal fun ChatGptAuthCard(
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(SaltTheme.shapes.large)
                     .background(Brush.linearGradient(colors = badgeGradient)),
                 contentAlignment = Alignment.Center
             ) {
@@ -264,52 +276,46 @@ internal fun ChatGptAuthCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    BasicText(
+                    Text(
                         text = when {
                             authBusy -> "正在处理 ChatGPT 账号"
                             signedIn -> authState.displayAccount()
                             else -> "Sign in with ChatGPT"
                         },
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = palette.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = palette.fontFamily,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
+                            .clip(SaltTheme.shapes.small)
                             .background(pillBg)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        BasicText(
+                        Text(
                             text = pillText,
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = pillFg,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
+                            color = pillFg,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = palette.fontFamily,
                             maxLines = 1
                         )
                     }
                 }
-                BasicText(
+                Text(
                     text = when {
                         authBusy -> "登录时请在浏览器中确认授权，完成后自动返回"
                         signedIn -> "已授权使用 ChatGPT 订阅额度（OpenAI Responses API）"
                         else -> "官方 OAuth 登录，直接使用 ChatGPT Plus / Pro 订阅额度"
                     },
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
-                    ),
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    fontFamily = palette.fontFamily,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -348,10 +354,12 @@ internal fun ChatGptAuthCard(
                 }
             }
         }
+        }
     }
 }
 
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 internal fun UnsavedChangesConfirmDialog(
     palette: SpwPalette,
@@ -370,61 +378,66 @@ internal fun UnsavedChangesConfirmDialog(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Column(
+        val dialogShape = DialogDefaults.shape
+        Card(
             modifier = Modifier
-                .widthIn(max = 380.dp).fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.popupBg)
-                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                .widthIn(max = 400.dp).fillMaxWidth()
+                .dropShadow(shape = dialogShape, shadow = DialogDefaults.ambientShadow)
+                .dropShadow(shape = dialogShape, shadow = DialogDefaults.keyShadow)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
-                )
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                ),
+            shape = dialogShape,
+            color = palette.popupBg,
+            border = DialogDefaults.border ?: BorderStroke(Dp.Hairline, palette.border)
         ) {
-            BasicText(
-                text = "放弃未保存的修改？",
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            )
-            BasicText(
-                text = "设置存在未保存的更改，直接关闭将丢失本次编辑。",
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textSecondary,
-                    fontSize = 13.sp
-                )
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                GhostButton("继续编辑", palette, onClick = onContinueEditing)
-                Spacer(Modifier.width(8.dp))
-                SoftTagButton(
-                    fontFamily = palette.fontFamily,
-                    text = "放弃修改",
-                    bg = palette.errorSoft,
-                    fg = palette.error,
-                    borderColor = null,
-                    onClick = onDiscard
+                Text(
+                    text = "放弃未保存的修改？",
+                    style = DialogDefaults.titleTextStyle.copy(
+                        fontFamily = palette.fontFamily,
+                        color = palette.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 )
-                Spacer(Modifier.width(8.dp))
-                SoftTagButton(
-                    fontFamily = palette.fontFamily,
-                    text = "保存并关闭",
-                    bg = palette.accent,
-                    fg = Color.White,
-                    borderColor = null,
-                    onClick = onSaveAndClose
+                Text(
+                    text = "设置存在未保存的更改，直接关闭将丢失本次编辑。",
+                    style = DialogDefaults.messageTextStyle.copy(
+                        fontFamily = palette.fontFamily,
+                        color = palette.textSecondary,
+                        fontSize = 13.sp
+                    )
                 )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GhostButton("继续编辑", palette, onClick = onContinueEditing)
+                    SoftTagButton(
+                        fontFamily = palette.fontFamily,
+                        text = "放弃修改",
+                        bg = palette.errorSoft,
+                        fg = palette.error,
+                        borderColor = null,
+                        onClick = onDiscard
+                    )
+                    SoftTagButton(
+                        fontFamily = palette.fontFamily,
+                        text = "保存并关闭",
+                        bg = palette.accent,
+                        fg = Color.White,
+                        borderColor = null,
+                        onClick = onSaveAndClose
+                    )
+                }
             }
         }
     }

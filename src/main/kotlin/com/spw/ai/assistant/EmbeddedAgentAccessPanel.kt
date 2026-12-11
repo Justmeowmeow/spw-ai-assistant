@@ -1,25 +1,23 @@
 package com.spw.ai.assistant
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,10 +29,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.BasicButton
+import com.moriafly.salt.ui.ButtonColors
+import com.moriafly.salt.ui.ButtonDefaults
+import com.moriafly.salt.ui.Card
+import com.moriafly.salt.ui.ControlSize
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Switcher
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -44,6 +51,7 @@ import java.awt.datatransfer.StringSelection
  * 参考 Amane 引导式设计，用户只需复制一句话发给 Agent，由 Agent 自动访问本地
  * `/api/agent-guide` 完成 CLI 与 Skill 安装，无需手写冗长提示词或暴露 token。
  */
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 internal fun EmbeddedAgentAccessPanel(
     controller: EmbeddedUiController,
@@ -69,76 +77,71 @@ internal fun EmbeddedAgentAccessPanel(
             .verticalScroll(scroll),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 状态与即时开关条
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(palette.subtleBg)
-                .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // 状态与原生 SaltUI Switcher 开关条
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = SaltTheme.shapes.medium,
+            color = palette.subtleBg,
+            border = BorderStroke(Dp.Hairline, palette.borderSubtle)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (isRunning) palette.success else palette.textMuted)
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    BasicText(
-                        text = if (isRunning) {
-                            "本地控制接口已开启 · 127.0.0.1:$activePort"
-                        } else {
-                            "本地控制接口未开启（默认关闭）"
-                        },
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isRunning) palette.success else palette.textMuted)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (isRunning) {
+                                "本地控制接口已开启 · 127.0.0.1:$activePort"
+                            } else {
+                                "本地控制接口未开启（默认关闭）"
+                            },
                             color = palette.textPrimary,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = palette.fontFamily
                         )
-                    )
-                    BasicText(
-                        text = if (isRunning) {
-                            "仅监听本机回环地址，关闭后撤销发现信息并清空令牌"
-                        } else {
-                            "开启后即可让 Claude Code / Codex / dsh 自动安装并操控 Aura"
-                        },
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
+                        Text(
+                            text = if (isRunning) {
+                                "仅监听本机回环地址，关闭后撤销发现信息并清空令牌"
+                            } else {
+                                "开启后即可让 Claude Code / Codex / dsh 自动安装并操控 Aura"
+                            },
                             color = palette.textMuted,
-                            fontSize = 11.5.sp
+                            fontSize = 11.5.sp,
+                            fontFamily = palette.fontFamily
                         )
-                    )
+                    }
                 }
-            }
-            SoftTagButton(
-                fontFamily = palette.fontFamily,
-                text = if (isRunning) "关闭接口" else "开启接口",
-                bg = if (isRunning) palette.subtleBg else palette.accent,
-                fg = if (isRunning) palette.textPrimary else Color.White,
-                borderColor = if (isRunning) palette.border else null
-            ) {
-                controller.requestToggleBridge(!isRunning)
+                Spacer(Modifier.width(12.dp))
+                Switcher(
+                    state = isRunning,
+                    onChange = { controller.requestToggleBridge(it) }
+                )
             }
         }
 
         // 一句话复制区（参考 Amane 引导卡片）
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            BasicText(
+            Text(
                 text = "复制这段文本并发送给 Agent",
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = palette.fontFamily
             )
 
             Row(
@@ -149,19 +152,17 @@ internal fun EmbeddedAgentAccessPanel(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(SaltTheme.shapes.medium)
                         .background(palette.inputBg)
-                        .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                        .border(Dp.Hairline, palette.border, SaltTheme.shapes.medium)
                         .padding(horizontal = 13.dp, vertical = 10.dp)
                 ) {
-                    BasicText(
+                    Text(
                         text = guideLine,
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = if (isRunning) palette.textPrimary else palette.textMuted,
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp
-                        )
+                        color = if (isRunning) palette.textPrimary else palette.textMuted,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = palette.fontFamily
                     )
                 }
 
@@ -172,56 +173,57 @@ internal fun EmbeddedAgentAccessPanel(
                     copyHovered -> palette.accent.copy(alpha = 0.88f)
                     else -> palette.accent
                 }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(copyBg)
-                        .hoverable(interactionSource = copyInteraction)
-                        .clickable {
-                            runCatching {
-                                Toolkit.getDefaultToolkit().systemClipboard
-                                    .setContents(StringSelection(guideLine), null)
-                                copied = true
-                                val tip = if (isRunning) {
-                                    "已复制接入指令，直接发送给你的 Agent 即可"
-                                } else {
-                                    "已复制指令（请先点击上方「开启接口」后再发给 Agent）"
-                                }
-                                WorkshopApi.ui.toast(
-                                    tip,
-                                    if (isRunning) WorkshopApi.Ui.ToastType.Success else WorkshopApi.Ui.ToastType.Warning
-                                )
+                BasicButton(
+                    onClick = {
+                        runCatching {
+                            Toolkit.getDefaultToolkit().systemClipboard
+                                .setContents(StringSelection(guideLine), null)
+                            copied = true
+                            val tip = if (isRunning) {
+                                "已复制接入指令，直接发送给你的 Agent 即可"
+                            } else {
+                                "已复制指令（请先开启上方「本地控制接口」后再发给 Agent）"
                             }
+                            WorkshopApi.ui.toast(
+                                tip,
+                                if (isRunning) WorkshopApi.Ui.ToastType.Success else WorkshopApi.Ui.ToastType.Warning
+                            )
                         }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    },
+                    modifier = Modifier.hoverable(interactionSource = copyInteraction),
+                    size = ControlSize.Regular,
+                    shape = ButtonDefaults.shape,
+                    colors = ButtonColors(
+                        containerColor = copyBg,
+                        contentColor = Color.White,
+                        disabledContainerColor = palette.accent.copy(alpha = 0.5f),
+                        disabledContentColor = Color.White.copy(alpha = 0.6f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    interactionSource = copyInteraction
                 ) {
                     if (copied) {
                         CheckMarkIcon(color = Color.White, size = 14.dp)
                     } else {
                         CopySquareIcon(color = Color.White, size = 14.dp)
                     }
-                    BasicText(
+                    Spacer(Modifier.width(6.dp))
+                    Text(
                         text = if (copied) "已复制" else "复制",
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = Color.White,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = palette.fontFamily
                     )
                 }
             }
 
-            BasicText(
+            Text(
                 text = "此指令将指导 Agent 自动安装 Aura CLI 与 aura-spw Skill（支持 Claude Code、Codex、dsh、Cursor 等，也可顺手注册原生 MCP）。",
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textMuted,
-                    fontSize = 11.5.sp,
-                    lineHeight = 17.sp
-                )
+                color = palette.textMuted,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                fontFamily = palette.fontFamily
             )
         }
 
@@ -241,38 +243,39 @@ internal fun EmbeddedAgentAccessPanel(
     }
 }
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 private fun AgentGuideInfoCard(
     title: String,
     body: String,
     palette: SpwPalette
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.subtleBg)
-            .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SaltTheme.shapes.medium,
+        color = palette.subtleBg,
+        border = BorderStroke(Dp.Hairline, palette.borderSubtle)
     ) {
-        BasicText(
-            text = title,
-            style = TextStyle(
-                fontFamily = palette.fontFamily,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = title,
                 color = palette.textPrimary,
                 fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = palette.fontFamily
             )
-        )
-        BasicText(
-            text = body,
-            style = TextStyle(
-                fontFamily = palette.fontFamily,
+            Text(
+                text = body,
                 color = palette.textSecondary,
                 fontSize = 12.sp,
-                lineHeight = 19.sp
+                lineHeight = 19.sp,
+                fontFamily = palette.fontFamily
             )
-        )
+        }
     }
 }

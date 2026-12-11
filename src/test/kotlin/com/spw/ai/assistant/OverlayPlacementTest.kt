@@ -31,9 +31,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asComposeCanvas
@@ -71,17 +74,21 @@ class OverlayPlacementTest {
     fun `mixed language markdown follows host typography and updates colors within one theme`() {
         val directory = TestWorkspace.directory("markdown-typography-")
         for (dark in listOf(false, true)) {
-            val field = Class.forName("com.spw.ai.assistant.AiThemeKt")
-                .getDeclaredField(if (dark) "DarkSpwPalette" else "LightSpwPalette").apply { isAccessible = true }
-            var palette by mutableStateOf(field.get(null) as SpwPalette)
+            var accentOverride by mutableStateOf<androidx.compose.ui.graphics.Color?>(null)
+            var activePalette by mutableStateOf<SpwPalette?>(null)
             val text = "存的是 `西班牙语流行音乐`，倾向 `Latin / MandarinPop`。\n\n" +
                 "- 中文正文与 **强调文字**；`POP流行` 保留标记含义。\n\n" +
                 "| 曲目 | 流派 |\n| --- | --- |\n| 起风了 | `MandarinPop` |\n\n```json\n{\"genre\": \"Latin\"}\n```"
             val size = IntSize(720, 410)
             withPointerScene({
-                Box(Modifier.padding(18.dp)) { MarkdownContent(text, palette) }
+                TestSaltTheme(dark = dark) { basePalette ->
+                    val palette = accentOverride?.let { basePalette.copy(accentText = it) } ?: basePalette
+                    activePalette = palette
+                    Box(Modifier.padding(18.dp)) { MarkdownContent(text, palette) }
+                }
             }, size) { scene, frame ->
                 fun capture(name: String): Int {
+                    val palette = activePalette!!
                     org.jetbrains.skia.Surface.makeRasterN32Premul(size.width, size.height).use { surface ->
                         surface.canvas.clear(palette.canvasBg.toArgb())
                         scene.draw(surface.canvas.asComposeCanvas())
@@ -97,7 +104,7 @@ class OverlayPlacementTest {
                     }
                 }
                 assertTrue(capture("original") > 0)
-                palette = palette.copy(accentText = androidx.compose.ui.graphics.Color(0xFFE000A0))
+                accentOverride = androidx.compose.ui.graphics.Color(0xFFE000A0)
                 repeat(4) { frame() }
                 assertTrue(capture("changed-accent") > 0, "同模式换强调色后正文和表格不能保留旧色")
             }
@@ -106,15 +113,13 @@ class OverlayPlacementTest {
 
     @Test
     fun `maintenance cards collapse long results and fit short details within the height limit`() {
-        val field = Class.forName("com.spw.ai.assistant.AiThemeKt").getDeclaredField("LightSpwPalette").apply { isAccessible = true }
-        val palette = field.get(null) as SpwPalette
         var height = 0f
         var confirms = 0
         var action by mutableStateOf(PendingHostAction(toolName = "organize_track_files", title = "整理 100 首歌曲",
             summary = "100 首，同盘整理，保留曲目关联。", argsJson = "",
             reviewDetails = (1..100).joinToString("\n\n") { "歌曲 $it\nC:/Music/$it.flac → C:/Sorted/$it.flac" }))
         withPointerScene({
-            CompositionLocalProvider(LocalAuraReducedMotion provides true) {
+            TestSaltTheme { palette ->
                 Box(Modifier.onGloballyPositioned { height = it.size.height.toFloat() }) {
                     PendingHostActionCard(action, palette, onConfirm = { confirms++ }, onCancel = {})
                 }
@@ -144,9 +149,7 @@ class OverlayPlacementTest {
     fun `metadata card is collapsed scrolls details and confirms with one click without toggling header`() {
         val previewDir = TestWorkspace.directory("metadata-card-preview-")
         for (dark in listOf(false, true)) {
-            val field = Class.forName("com.spw.ai.assistant.AiThemeKt")
-                .getDeclaredField(if (dark) "DarkSpwPalette" else "LightSpwPalette").apply { isAccessible = true }
-            val palette = field.get(null) as SpwPalette
+            var activePalette by mutableStateOf<SpwPalette?>(null)
             var height = 0f
             var confirms = 0
             val preview = (1..20).map { MetadataTrackPreview(it, "示例歌曲 $it", "示例歌手", "C:/Demo/Album/$it.flac",
@@ -156,7 +159,8 @@ class OverlayPlacementTest {
                 title = "编辑 20 首歌曲的文件标签", summary = "应使用结构化预览", argsJson = "", metadataPreview = preview))
             val size = IntSize(600, 650)
             withPointerScene({
-                CompositionLocalProvider(LocalAuraReducedMotion provides true) {
+                TestSaltTheme(dark = dark) { palette ->
+                    activePalette = palette
                     Box(Modifier.onGloballyPositioned { height = it.size.height.toFloat() }) {
                         PendingHostActionCard(action, palette, onConfirm = { confirms++ }, onCancel = {})
                     }
@@ -164,7 +168,7 @@ class OverlayPlacementTest {
             }, size) { scene, frame ->
                 fun capture(name: String) {
                     org.jetbrains.skia.Surface.makeRasterN32Premul(size.width, size.height).use { surface ->
-                        surface.canvas.clear(palette.canvasBg.toArgb())
+                        surface.canvas.clear(activePalette!!.canvasBg.toArgb())
                         scene.draw(surface.canvas.asComposeCanvas())
                         surface.makeImageSnapshot().use { image ->
                             image.encodeToData()!!.use { data ->
@@ -245,15 +249,14 @@ class OverlayPlacementTest {
     fun `playlist tracks fit content below the height limit and scroll above it while controls stay in place`() {
         val previewDir = TestWorkspace.directory("playlist-scroll-preview-")
         for (dark in listOf(false, true)) {
-            val field = Class.forName("com.spw.ai.assistant.AiThemeKt")
-                .getDeclaredField(if (dark) "DarkSpwPalette" else "LightSpwPalette").apply { isAccessible = true }
-            val palette = field.get(null) as SpwPalette
+            var activePalette by mutableStateOf<SpwPalette?>(null)
             var count by mutableStateOf(15)
             var height = 0f
             var played = -1
             val size = IntSize(600, 650)
             withPointerScene({
-                CompositionLocalProvider(LocalAuraReducedMotion provides true) {
+                TestSaltTheme(dark = dark) { palette ->
+                    activePalette = palette
                     Box(Modifier.onGloballyPositioned { height = it.size.height.toFloat() }) {
                         PlaylistActionBanner(PersistedPlaylistCard("示例歌单", "曲目在列表内滚动查看", (1..count).map {
                             SavedPlaylistTrack("$it", "示例歌曲 $it", "示例歌手", "示例专辑", "示例歌手", "C:/Demo/$it.flac")
@@ -273,7 +276,7 @@ class OverlayPlacementTest {
                 repeat(20) { frame() }
                 assertEquals(-1, played, "滚动不能触发播放")
                 org.jetbrains.skia.Surface.makeRasterN32Premul(size.width, size.height).use { surface ->
-                    surface.canvas.clear(palette.canvasBg.toArgb())
+                    surface.canvas.clear(activePalette!!.canvasBg.toArgb())
                     scene.draw(surface.canvas.asComposeCanvas())
                     surface.makeImageSnapshot().use { image ->
                         image.encodeToData()!!.use { data ->
@@ -292,7 +295,7 @@ class OverlayPlacementTest {
                 val singleHeight = height
                 assertTrue(singleHeight > collapsed && singleHeight < expanded - 200, "单首列表按内容收缩：$singleHeight")
                 org.jetbrains.skia.Surface.makeRasterN32Premul(size.width, size.height).use { surface ->
-                    surface.canvas.clear(palette.canvasBg.toArgb())
+                    surface.canvas.clear(activePalette!!.canvasBg.toArgb())
                     scene.draw(surface.canvas.asComposeCanvas())
                     surface.makeImageSnapshot().use { image ->
                         image.encodeToData()!!.use { data ->
@@ -343,9 +346,6 @@ class OverlayPlacementTest {
 
     @Test
     fun `composer uses current action during rapid send stop transitions and keeps queue stop available`() {
-        val field = Class.forName("com.spw.ai.assistant.AiThemeKt").getDeclaredField("LightSpwPalette")
-        field.isAccessible = true
-        val palette = field.get(null) as SpwPalette
         for (reduced in listOf(false, true)) {
             var busy by mutableStateOf(false)
             var hasInput by mutableStateOf(true)
@@ -353,7 +353,7 @@ class OverlayPlacementTest {
             var sends = 0
             var stops = 0
             withPointerScene({
-                CompositionLocalProvider(LocalAuraReducedMotion provides reduced) {
+                TestSaltTheme(reducedMotion = reduced) { palette ->
                     Box(Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }) {
                         ComposerActionButtons(busy, hasInput, palette,
                             onSend = { sends++; hasInput = false; busy = true },
@@ -389,13 +389,10 @@ class OverlayPlacementTest {
 
     @Test
     fun `reducing motion settles an active expansion and closes without waiting for exit animation`() {
-        val field = Class.forName("com.spw.ai.assistant.AiThemeKt").getDeclaredField("LightSpwPalette")
-        field.isAccessible = true
-        val palette = field.get(null) as SpwPalette
         var reduced by mutableStateOf(false)
         var height = 0
         withPointerScene({
-            CompositionLocalProvider(LocalAuraReducedMotion provides reduced) {
+            TestSaltTheme(reducedMotion = reduced) { palette ->
                 Box(Modifier.onGloballyPositioned { height = it.size.height }) {
                     ReasoningCollapsibleBlock(1, "示例过程。".repeat(30), 2000, false, palette)
                 }
@@ -417,18 +414,17 @@ class OverlayPlacementTest {
 
     @Test
     fun `process starts expanded supports one click toggles and collapses on completion`() {
-        val field = Class.forName("com.spw.ai.assistant.AiThemeKt").getDeclaredField("LightSpwPalette")
-        field.isAccessible = true
-        val palette = field.get(null) as SpwPalette
         var height = 0f
         var id by mutableStateOf(1L)
         var live by mutableStateOf(true)
         var text by mutableStateOf("先确认专辑。".repeat(40))
         withPointerScene({
-            Box(Modifier.fillMaxSize()) {
-                Box(Modifier.onGloballyPositioned { height = it.size.height.toFloat() }) {
-                    ReasoningCollapsibleBlock(id, text, 7800, live, palette,
-                        listOf(ConversationActivity(text), ConversationActivity("检索歌曲", "call", "search_tracks")))
+            TestSaltTheme(reducedMotion = false) { palette ->
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.onGloballyPositioned { height = it.size.height.toFloat() }) {
+                        ReasoningCollapsibleBlock(id, text, 7800, live, palette,
+                            listOf(ConversationActivity(text), ConversationActivity("检索歌曲", "call", "search_tracks")))
+                    }
                 }
             }
         }) { scene, frame ->
@@ -634,6 +630,76 @@ class OverlayPlacementTest {
             assertEquals(0, hostClicks)
             scene.mouseClick(Offset(20f, 20f), Offset(21f, 20f))
             assertEquals(1, hostClicks, "The host becomes interactive after the overlay closes")
+        }
+    }
+
+    @Test
+    fun `hidden host focus isolation and overlay focus trap block keyboard focus traversal to underlying host`() {
+        var hidden by mutableStateOf(true)
+        var hostFocused by mutableStateOf(false)
+        var overlayFirstFocused by mutableStateOf(false)
+        var overlaySecondFocused by mutableStateOf(false)
+        val overlayFirstRequester = FocusRequester()
+        lateinit var focusManager: FocusManager
+
+        withPointerScene({
+            focusManager = LocalFocusManager.current
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().isolateHiddenHostFocus(hidden)) {
+                    Box(
+                        Modifier
+                            .size(60.dp)
+                            .onFocusChanged { hostFocused = it.isFocused }
+                            .focusable()
+                    )
+                }
+                if (hidden) {
+                    Box(Modifier.fillMaxSize().trapOverlayFocus()) {
+                        Row {
+                            Box(
+                                Modifier
+                                    .size(60.dp)
+                                    .focusRequester(overlayFirstRequester)
+                                    .onFocusChanged { overlayFirstFocused = it.isFocused }
+                                    .focusable()
+                            )
+                            Box(
+                                Modifier
+                                    .size(60.dp)
+                                    .onFocusChanged { overlaySecondFocused = it.isFocused }
+                                    .focusable()
+                            )
+                        }
+                    }
+                }
+            }
+        }) { _, frame ->
+            overlayFirstRequester.requestFocus()
+            frame()
+            assertTrue(overlayFirstFocused, "浮层首个控件应正常获焦")
+            assertEquals(false, hostFocused, "底层隐藏宿主不应获焦")
+
+            focusManager.moveFocus(FocusDirection.Next)
+            frame()
+            assertTrue(overlaySecondFocused, "浮层内部 Tab 切换应保持可用")
+            assertEquals(false, hostFocused, "浮层内部切换不应泄漏到底层宿主")
+
+            repeat(4) {
+                focusManager.moveFocus(FocusDirection.Next)
+                frame()
+                assertEquals(false, hostFocused, "连续向后遍历焦点不得穿透到底层隐藏宿主")
+            }
+            repeat(4) {
+                focusManager.moveFocus(FocusDirection.Previous)
+                frame()
+                assertEquals(false, hostFocused, "连续向前遍历焦点不得穿透到底层隐藏宿主")
+            }
+
+            hidden = false
+            repeat(2) { frame() }
+            focusManager.moveFocus(FocusDirection.Next)
+            frame()
+            assertTrue(hostFocused, "关闭浮层后底层宿主应恢复正常键盘焦点")
         }
     }
 

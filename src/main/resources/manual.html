@@ -56,7 +56,8 @@ aside{position:sticky;top:112px;align-self:start;max-height:calc(100dvh - 144px)
 <p>播放、管理与标签编辑需要模型支持工具调用。不支持时的兼容模式主要用于基于曲库摘要回答和推荐，不能获得完整的播放器操作能力。</p></section>
 <section class="topic"><h3>怎样描述一个任务</h3>
 <p>尽量说清<strong>范围、目标、数量和是否立即执行</strong>。可以组合多个步骤，也可以只让 Aura 查询、解释或预览。</p>
-<blockquote><p>只从我的收藏里挑 12 首，前面轻柔、中间渐强、最后收束。生成歌单卡片并播放，30 分钟后暂停。</p></blockquote>
+<blockquote><p>只从我的收藏里挑 12 首，前面轻柔、中间渐强、最后收束，生成歌单卡片。</p></blockquote>
+<p>生成卡片后，点击「立即播放」开始播放；需要定时暂停时，播放后再发送「30 分钟后暂停」。生成卡片不会自动起播，也不会从点击播放时自动开始倒计时。</p>
 <p>Aura 主要使用你已加入 SPW 的本地音乐。推荐依据曲库元数据、听歌记录和模型理解；不会分析音频波形，也不会搜索全网下载歌曲。</p></section>
 </section>
 <section class="chapter" id="capabilities"><h2>AI 能做什么</h2>
@@ -166,6 +167,7 @@ aside{position:sticky;top:112px;align-self:start;max-height:calc(100dvh - 144px)
 <section class="topic"><h3>两种使用方式</h3>
 <p><strong>直接调用工具：</strong>由外部 Agent 思考，通过 CLI/MCP 查询曲库、播放或整理音乐。只需本地接口开启，不要求 Aura 内部配置模型。</p>
 <p><strong>委派 Aura：</strong>调用 chat / aura_chat，把自然语言任务交给 Aura 内部模型完成。这需要先配置 Aura 模型；Aura 正忙时可能拒绝外部对话请求。</p>
+<p>委派生成的推荐歌单仍等待你在 Aura 页面点击播放。外部 Agent 需要直接完成播放任务时，应查询真实曲目后调用已有播放或队列工具；不要通过再次委派、定时器或其他工具自动播放刚生成的推荐卡片。</p>
 <blockquote><p>查看 SPW 正在播放什么，从收藏里挑一组接着听；也可以把这项选歌任务交给 Aura 来做。</p></blockquote></section>
 <section class="topic"><h3>CLI 示例（PowerShell）</h3>
 <p>安装后可用这些命令验证状态、列出实际工具、搜索曲库或委派选歌：</p>

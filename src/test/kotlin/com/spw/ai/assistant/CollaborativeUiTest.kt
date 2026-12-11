@@ -15,9 +15,6 @@ import androidx.compose.ui.unit.dp
 import kotlin.test.*
 
 class CollaborativeUiTest {
-    private fun palette(dark: Boolean): SpwPalette = Class.forName("com.spw.ai.assistant.AiThemeKt")
-        .getDeclaredField(if (dark) "DarkSpwPalette" else "LightSpwPalette").apply { isAccessible = true }.get(null) as SpwPalette
-
     private fun P1UiProbeTest.Harness.edit(before: String, after: String) {
         val field = nodes().first { it.config.getOrNull(SemanticsProperties.EditableText)?.text == before }
         assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(after)))
@@ -28,7 +25,6 @@ class CollaborativeUiTest {
     fun `metadata editor excludes a song edits values and never confirms while editing`() {
         val dir = TestWorkspace.directory("collaborative-preview-ui")
         for (dark in listOf(false, true)) {
-            val palette = palette(dark)
             var edits: List<MetadataEdit>? = null
             var confirms = 0
             val action = PendingHostAction(toolName = "edit_track_metadata", title = "编辑 2 首歌曲的文件标签", summary = "逐首核对后执行", argsJson = "{}",
@@ -37,7 +33,7 @@ class CollaborativeUiTest {
                     MetadataTrackPreview(2, "现场", "Artist", "C:/fixture/2.flac", listOf(MetadataFieldChange(MetadataField.TITLE, listOf("Live"), "New title")))))
             P1UiProbeTest.Harness(IntSize(820, 780)).use { h ->
                 h.scene.setContent {
-                    CompositionLocalProvider(LocalAuraReducedMotion provides true) {
+                    TestSaltTheme(dark = dark) { palette ->
                         Box(Modifier.fillMaxSize().background(palette.canvasBg).padding(20.dp)) {
                             PendingHostActionCard(action, palette, onConfirm = { confirms++ }, onCancel = {},
                                 onReviseMetadata = { requested, complete -> edits = requested; complete(null) })
@@ -64,7 +60,9 @@ class CollaborativeUiTest {
         var calls = 0
         P1UiProbeTest.Harness(IntSize(820, 600)).use { h ->
             h.scene.setContent {
-                MetadataPreviewEditor(preview, palette(false), onSave = { _, complete -> calls++; complete("年份请使用四位数字") }, onCancel = {})
+                TestSaltTheme { palette ->
+                    MetadataPreviewEditor(preview, palette, onSave = { _, complete -> calls++; complete("年份请使用四位数字") }, onCancel = {})
+                }
             }
             repeat(6) { h.frame() }
             h.click("✓ 已选择")
@@ -87,8 +85,10 @@ class CollaborativeUiTest {
             var saved = ""
             P1UiProbeTest.Harness(IntSize(820, 650)).use { h ->
                 h.scene.setContent {
-                    Box(Modifier.fillMaxSize().background(palette(dark).canvasBg).padding(20.dp)) {
-                        PersonalPreferencesPanel(text, { text = it }, true, false, "", palette(dark)) { saved = text }
+                    TestSaltTheme(dark = dark) { palette ->
+                        Box(Modifier.fillMaxSize().background(palette.canvasBg).padding(20.dp)) {
+                            PersonalPreferencesPanel(text, { text = it }, true, false, "", palette) { saved = text }
+                        }
                     }
                 }
                 repeat(6) { h.frame() }

@@ -97,6 +97,7 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
 13. 管理音频时区分 remove_library_tracks（只移出曲库）、trash_track_files（移入回收站）和 organize_track_files（同盘移动/重命名）。先 audit_library 检查失效或重复候选；默认元数据相同只说明疑似重复，verify_hash 才核对完整文件，不自动挑一份删除。物理操作前先将选定歌曲移出队列，不能在用户未要求时清空整个队列。每次操作都要确认原 action_id；失败/未知先核实，不能自动重试。
 14. M3U/M3U8/PLS 导入、合并及去重用 manage_playlist_content，精确匹配本地路径，未匹配项先说明，不擅自开启 skip_unmatched。合并保留源歌单；去重仅清理目标歌单条目，保留文件。
 15. 查封面先用 search_metadata_candidates 查看 artwork_url 与匹配证据，再用 track_cover preview 展示图片或 write 生成确认卡片。仅采用用户认可的版本。写入将替换全部内嵌图片、保留文字标签；本地图片也支持。不能把在线查询或预览说成已经写入。
+16. 若当前模型提供内置联网搜索能力，仅在回答确实需要外部背景或实时知识时才按需调用（例如询问某首歌的创作背景、发行历程、词曲故事、歌手生平、近期新作或演出信息）；凡是本地曲库统计、听歌品味、选歌推荐、当前播放、歌词、队列、歌单、文件夹、播控、元数据标签读写、曲库整理与日常闲聊，严禁调用联网搜索。使用联网搜索回答时简要说明依据，并尽量用标准 Markdown 链接（`[来源标题](https://...)`）标注出处。
         """.trimIndent() + "\n用户明确要求记住或忘记偏好时使用 personal_preferences，变更需用户确认；不根据行为自动推断。" + memory
     }
 
@@ -139,7 +140,7 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
         }))
         outcome.proposal?.let(onProposal)
         outcome.pendingAction?.let(onPendingAction)
-        return outcome.message
+        return modelToolMessage(outcome)
     }
 
     /**
@@ -728,4 +729,27 @@ CRITICAL: You MUST conduct ALL internal thinking, reasoning, and tool-planning s
         private val FALLBACK_TRACKS_REGEX = Regex("""\[TRACKS:\s*([0-9,\s#]+)]""", RegexOption.IGNORE_CASE)
         private val DIGITS_REGEX = Regex("""\d+""")
     }
+}
+
+/** 只精简内部模型回执；UI 与 Bridge 保留完整展示数据，不截断目标、预览或失败信息。 */
+internal fun modelToolMessage(result: DirectToolResult): String {
+    if (result.ok && !result.outcomeUnknown && result.proposal != null) {
+        val proposal = result.proposal
+        return "已生成推荐歌单卡片《${proposal.title}》，共 ${proposal.tracks.size} 首；尚未播放，等待用户点击播放，禁止其他工具自动起播。最终回复简述选曲思路，不重复列曲目。"
+    }
+    if (result.requiresConfirmation && !result.outcomeUnknown && result.pendingAction?.status == PendingHostActionStatus.PENDING && result.timerTasks == null && result.pendingAction.toolName != "timer") {
+        val action = result.pendingAction
+        return "待确认，尚未执行；请用户在卡片确认，勿重复调用。${action.title}：${action.summary}"
+    }
+    val text = result.message.trim()
+    if (text.startsWith('{') || text.startsWith('[')) {
+        try {
+            val input = org.json.JSONTokener(text)
+            val value = input.nextValue()
+            if (input.nextClean().code == 0 && (value is JSONObject || value is JSONArray)) return value.toString()
+        } catch (_: org.json.JSONException) {
+            // 非完整 JSON 仍按原文返回，不能修补或丢失工具错误。
+        }
+    }
+    return result.message
 }

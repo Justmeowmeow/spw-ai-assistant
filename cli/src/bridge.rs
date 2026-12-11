@@ -5,7 +5,7 @@ use std::{
     net::{Shutdown, SocketAddr, TcpStream},
     path::PathBuf,
     sync::{
-        Mutex,
+        Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -13,6 +13,31 @@ use std::{
 
 pub type Reply<T> = Result<T, String>;
 const MAX_RESPONSE: u64 = 32 * 1024 * 1024;
+const INITIAL_BODY_CAPACITY: usize = 64 * 1024;
+
+pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn read_bounded_body<R: Read>(reader: R, expected_len: u64) -> Reply<Vec<u8>> {
+    if expected_len > MAX_RESPONSE {
+        return Err("Bridge 响应超过 32 MiB 上限。".into());
+    }
+    let initial_cap = usize::try_from(expected_len)
+        .unwrap_or(INITIAL_BODY_CAPACITY)
+        .min(INITIAL_BODY_CAPACITY);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    reader
+        .take(expected_len)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "读取 Bridge 响应失败；操作结果待核实。")?;
+    if bytes.len() as u64 != expected_len {
+        return Err("Bridge 响应被截断；操作结果待核实。".into());
+    }
+    Ok(bytes)
+}
 
 pub fn home() -> Reply<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -63,7 +88,7 @@ pub struct Cancellation {
 impl Cancellation {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(socket) = self.socket.lock().unwrap().as_ref() {
+        if let Some(socket) = lock_unpoisoned(&self.socket).as_ref() {
             let _ = socket.shutdown(Shutdown::Both);
         }
     }
@@ -71,7 +96,7 @@ impl Cancellation {
         self.cancelled.load(Ordering::SeqCst)
     }
     fn attach(&self, socket: &TcpStream) -> Reply<()> {
-        let mut slot = self.socket.lock().unwrap();
+        let mut slot = lock_unpoisoned(&self.socket);
         if self.is_cancelled() {
             return Err("请求已取消；已提交的宿主操作可能仍在执行，请核实后再操作。".into());
         }
@@ -193,17 +218,7 @@ pub fn request(
             }
         }
         let length = length.ok_or("Bridge 响应缺少长度。")?;
-        if length > MAX_RESPONSE {
-            return Err("Bridge 响应超过 32 MiB 上限。".into());
-        }
-        let mut bytes = Vec::with_capacity(length as usize);
-        reader
-            .take(length)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "读取 Bridge 响应失败；操作结果待核实。")?;
-        if bytes.len() as u64 != length {
-            return Err("Bridge 响应被截断；操作结果待核实。".into());
-        }
+        let bytes = read_bounded_body(reader, length)?;
         if status >= 400 {
             let mut data: Value = serde_json::from_slice(&bytes)
                 .map_err(|_| format!("Bridge 返回 HTTP {status}，操作结果待核实。"))?;
@@ -217,7 +232,7 @@ pub fn request(
         Ok(bytes)
     };
     let result = transfer();
-    *cancel.socket.lock().unwrap() = None;
+    *lock_unpoisoned(&cancel.socket) = None;
     if cancel.is_cancelled() {
         Err("请求已取消；已提交的宿主操作可能仍在执行，请核实后再操作。".into())
     } else {
@@ -269,4 +284,38 @@ pub fn action(kind: &str, id: &str, cancel: &Cancellation) -> Reply<Value> {
         60,
         cancel,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_bounded_body_caps_initial_allocation_and_detects_truncation() {
+        let truncated = read_bounded_body(Cursor::new(b"short"), MAX_RESPONSE);
+        assert!(truncated.is_err());
+        assert!(truncated.unwrap_err().contains("截断"));
+
+        let oversized = read_bounded_body(Cursor::new(b""), MAX_RESPONSE + 1);
+        assert!(oversized.is_err());
+        assert!(oversized.unwrap_err().contains("32 MiB"));
+
+        let payload = vec![b'a'; INITIAL_BODY_CAPACITY + 123];
+        let full = read_bounded_body(Cursor::new(payload.clone()), payload.len() as u64).unwrap();
+        assert_eq!(full.len(), payload.len());
+    }
+
+    #[test]
+    fn lock_unpoisoned_recovers_after_panic() {
+        let mutex = std::sync::Arc::new(Mutex::new(41u32));
+        let cloned = mutex.clone();
+        let _ = std::thread::spawn(move || {
+            let mut guard = cloned.lock().unwrap();
+            *guard = 42;
+            panic!("simulate poison");
+        })
+        .join();
+        assert_eq!(*lock_unpoisoned(&mutex), 42);
+    }
 }

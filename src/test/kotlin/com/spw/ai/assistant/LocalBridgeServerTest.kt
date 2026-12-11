@@ -14,6 +14,27 @@ import kotlin.test.assertTrue
 
 class LocalBridgeServerTest {
     @Test
+    fun `chat bridge resolves historical preview references only when returning the image`() {
+        val directory = TestWorkspace.directory("bridge-preview-reference-")
+        val preview = java.util.Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3))
+        val reference = CoverPreviewStore(directory.resolve("cover-previews")).save(preview)
+        val action = PendingHostAction(id = "review", toolName = "track_cover", title = "封面",
+            summary = "合成审阅", argsJson = "", coverPreviewReference = reference)
+        val library = testLibrary()
+        val registry = AuraToolRegistry(library)
+        val server = LocalBridgeServer({ registry }, library, { JSONObject() },
+            { Result.success(ChatReply("审阅", null, pendingActions = listOf(action))) }, directory, 0)
+        try {
+            val port = server.start().getOrThrow()
+            val (status, body) = rawHttp(port, "POST", "/v1/chat", auth = "Bearer ${server.activeToken}",
+                body = JSONObject().put("prompt", "合成任务").toString())
+            assertEquals(200, status)
+            assertEquals(preview, body.getJSONArray("pending_actions").getJSONObject(0).getString("cover_preview_base64"))
+            assertEquals("", action.coverPreview, "外部请求不能把图片写回常驻历史")
+        } finally { server.stop(); registry.close() }
+    }
+
+    @Test
     fun `connection quota returns busy then recovers after active request completes`() {
         val library = testLibrary()
         val registry = AuraToolRegistry(library)

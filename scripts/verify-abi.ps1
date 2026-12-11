@@ -1,7 +1,8 @@
 ﻿param(
     [string]$SpmodPath = "",
     [string]$SpwHostArchive = "",
-    [switch]$RequireHost
+    [switch]$RequireHost,
+    [string]$PythonExe = "python"
 )
 
 $ErrorActionPreference = "Stop"
@@ -70,7 +71,7 @@ if ([string]::IsNullOrWhiteSpace($SpwHostArchive)) {
 
 if ([string]::IsNullOrWhiteSpace($SpwHostArchive) -or -not (Test-Path -LiteralPath $SpwHostArchive)) {
     if ($RequireHost) { Write-Error "要求完整 ABI 校验，但未找到 SPW 宿主归档。请传入 -SpwHostArchive。" }
-    Write-Warning "未自动定位到本机 SPW 宿主归档，可通过 -SpwHostArchive <路径> 手动指定；跳过字节码 ABI 与宿主符号契约比对。"
+    Write-Warning "未自动定位到本机 SPW 宿主归档；跳过字节码 ABI、宿主符号、Room SQL 与浏览路由检查。完整门禁请传 -RequireHost -SpwHostArchive <路径>。"
     exit 0
 }
 Write-Host "  host : $SpwHostArchive"
@@ -109,4 +110,16 @@ $verifier = Join-Path $PSScriptRoot "VerifyComposeAbi.java"
 if ($LASTEXITCODE -ne 0) {
     Write-Error "ABI 或宿主符号契约校验失败（退出码 $LASTEXITCODE）；请查看 HOST 分组诊断，不可仅凭 TOTAL MISSING: 0 判定兼容。"
 }
-Write-Host "=== ABI 与规范校验全部通过 ==="
+Write-Host "=== 4. 执行 Room SQL 与浏览路由校验 ==="
+if (-not (Get-Command $PythonExe -ErrorAction SilentlyContinue)) {
+    Write-Error "完整宿主检查需要已安装的 Python 3.11+；可通过 -PythonExe 指定，不会自动安装。"
+}
+$javapExe = Join-Path (Split-Path -Parent $javaExe) "javap.exe"
+if (-not (Test-Path -LiteralPath $javapExe)) {
+    Write-Error "选定 JDK 缺少 javap.exe：$javapExe"
+}
+& $PythonExe -X utf8 -B (Join-Path $PSScriptRoot "verify-host-schema.py") --host $SpwHostArchive
+if ($LASTEXITCODE -ne 0) { Write-Error "Room SQL 校验失败（退出码 $LASTEXITCODE）。" }
+& $PythonExe -X utf8 -B (Join-Path $PSScriptRoot "verify-browsing-routes.py") --host $SpwHostArchive --javap $javapExe
+if ($LASTEXITCODE -ne 0) { Write-Error "浏览路由校验失败（退出码 $LASTEXITCODE）。" }
+Write-Host "=== ABI、宿主符号、Room SQL、浏览路由与规范校验全部通过 ==="

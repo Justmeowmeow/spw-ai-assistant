@@ -122,11 +122,15 @@ class LibraryService(
     }
 
     fun buildLibrarySummary(): String {
-        val tracks = ensureLoaded()
-        if (tracks.isEmpty()) {
+        ensureLoaded()
+        val snap = librarySnapshot
+        if (snap.tracks.isEmpty()) {
             return "当前曲库为空，没有读取到任何歌曲。"
         }
+        return snap.getOrBuildSummary(::formatLibrarySummary)
+    }
 
+    private fun formatLibrarySummary(tracks: List<TrackEntry>): String {
         val total = tracks.size
         val favs = tracks.filter { it.item.isFavorite }
         val totalMinutes = tracks.sumOf { it.item.duration.coerceAtLeast(0L) } / 60000L
@@ -204,9 +208,7 @@ class LibraryService(
         }
             ?: return "当前没有正在播放或选中的歌曲。"
         val isPlaying = readPlaybackQuery("播放状态", isPlayingProvider).getOrNull()
-        val matchedIndex = cachedTracks.firstOrNull {
-            (current.id.isNotBlank() && it.item.id == current.id) || it.item.path == current.path
-        }?.index
+        val matchedIndex = librarySnapshot.findTrackIndex(current.id, current.path)
 
         val sb = StringBuilder()
         sb.appendLine("=== 当前播放状态 ===")
@@ -303,7 +305,8 @@ class LibraryService(
         limit: Int = 50,
         album: String? = null
     ): String {
-        val tracks = ensureLoaded()
+        ensureLoaded()
+        val indexedTracks = librarySnapshot.searchIndex
         val safeLimit = limit.coerceIn(1, 80)
         val qTokens = query.orEmpty()
             .trim()
@@ -322,26 +325,25 @@ class LibraryService(
             val primaryHits: Int
         )
 
-        val matched = tracks.mapNotNull { entry ->
+        val matched = indexedTracks.mapNotNull { indexed ->
+            val entry = indexed.entry
             val item = entry.item
-            if (albumName.isNotEmpty() && !item.album.trim().equals(albumName, ignoreCase = true)) return@mapNotNull null
+            if (albumName.isNotEmpty() && !indexed.albumTrimmed.equals(albumName, ignoreCase = true)) return@mapNotNull null
             if (favoritesOnly && !item.isFavorite) return@mapNotNull null
             if (yearFrom != null && (item.year <= 0 || item.year < yearFrom)) return@mapNotNull null
             if (yearTo != null && (item.year <= 0 || item.year > yearTo)) return@mapNotNull null
-            if (artistLower.isNotEmpty() && !item.artist.lowercase().contains(artistLower) &&
-                !item.albumArtist.lowercase().contains(artistLower)
+            if (artistLower.isNotEmpty() && !indexed.artistLower.contains(artistLower) &&
+                !indexed.albumArtistLower.contains(artistLower)
             ) {
                 return@mapNotNull null
             }
-            if (genreLower.isNotEmpty() && !item.genre.lowercase().contains(genreLower)) {
+            if (genreLower.isNotEmpty() && !indexed.genreLower.contains(genreLower)) {
                 return@mapNotNull null
             }
             if (qTokens.isNotEmpty()) {
-                val primary = "${item.title} ${item.artist}".lowercase()
-                val haystack = "$primary ${item.album} ${item.genre} ${item.year}".lowercase()
-                val tokenHits = qTokens.count { haystack.contains(it) }
+                val tokenHits = qTokens.count { indexed.haystackLower.contains(it) }
                 if (tokenHits == 0) return@mapNotNull null
-                val primaryHits = qTokens.count { primary.contains(it) }
+                val primaryHits = qTokens.count { indexed.primaryLower.contains(it) }
                 ScoredEntry(
                     entry = entry,
                     allMatched = tokenHits == qTokens.size,
@@ -384,15 +386,15 @@ class LibraryService(
         favoritesOnly: Boolean = false,
         genre: String? = null
     ): String {
-        val tracks = ensureLoaded()
+        ensureLoaded()
         val safeCount = count.coerceIn(1, 80)
         val genreLower = genre.orEmpty().trim().lowercase()
 
-        val pool = tracks.filter { entry ->
-            val item = entry.item
-            if (favoritesOnly && !item.isFavorite) return@filter false
-            if (genreLower.isNotEmpty() && !item.genre.lowercase().contains(genreLower)) return@filter false
-            true
+        val pool = librarySnapshot.searchIndex.mapNotNull { indexed ->
+            val item = indexed.entry.item
+            if (favoritesOnly && !item.isFavorite) return@mapNotNull null
+            if (genreLower.isNotEmpty() && !indexed.genreLower.contains(genreLower)) return@mapNotNull null
+            indexed.entry
         }
         if (pool.isEmpty()) {
             return "指定条件下没有可抽样的歌曲。"
@@ -406,19 +408,13 @@ class LibraryService(
     }
 
     fun getPlaybackQueueSummary(limit: Int = 50): String {
-        val tracks = ensureLoaded()
+        ensureLoaded()
+        val snap = librarySnapshot
         val snapshot = queueSnapshotProvider()
         if (snapshot == null || snapshot.items.isEmpty()) {
             return "当前播放队列为空，或暂未能从 Salt Player 读取到播放队列。"
         }
         val safeLimit = limit.coerceIn(1, 80)
-        val indexById = HashMap<String, Int>(tracks.size)
-        val indexByPath = HashMap<String, Int>(tracks.size)
-        for (entry in tracks) {
-            if (entry.item.id.isNotBlank()) indexById[entry.item.id] = entry.index
-            val norm = PathRules.normalizePathKey(entry.item.path)
-            if (norm.isNotBlank()) indexByPath[norm] = entry.index
-        }
 
         val total = snapshot.items.size
         val curIdx = snapshot.currentIndex.takeIf { it in snapshot.items.indices } ?: -1
@@ -440,8 +436,7 @@ class LibraryService(
         }
         for (pos in start until endExclusive) {
             val item = snapshot.items[pos]
-            val libIdx = (if (item.id.isNotBlank()) indexById[item.id] else null)
-                ?: indexByPath[PathRules.normalizePathKey(item.path)]
+            val libIdx = snap.findTrackIndex(item.id, item.path)
             val marker = if (pos == curIdx) "▶[当前] " else "  "
             val idxTag = if (libIdx != null) "#$libIdx " else "[队列外/未索引] "
             val title = item.title.ifBlank { "未知标题" }

@@ -5,46 +5,52 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionLocal
 import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.BasicButton
+import com.moriafly.salt.ui.ButtonColors
+import com.moriafly.salt.ui.ButtonDefaults
+import com.moriafly.salt.ui.ControlSize
+import com.moriafly.salt.ui.SaltColors
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
+import com.moriafly.salt.ui.screen.BasicScreenDefaults
 
 internal val LocalAuraReducedMotion = staticCompositionLocalOf { false }
 
@@ -131,7 +137,7 @@ private val LightSpwPalette = SpwPalette(
 
 private val DarkSpwPalette = SpwPalette(
     isDark = true,
-    // 与 SPW 1.19.3.0 原生主内容区完全一致的中性炭灰体系（无偏蓝色相）
+    // 与 SPW 原生主内容区完全一致的中性炭灰体系（无偏蓝色相）
     canvasBg = Color(0xFF232323),          // 0x1E3A3A3A over SaltTheme.colors.background (#FF202020)
     cardBg = Color(0x08FFFFFF),            // SaltTheme.colors.subBackground
     popupBg = Color(0xFF242424),           // 不透明弹窗与菜单底色
@@ -158,51 +164,15 @@ private val DarkSpwPalette = SpwPalette(
     scrim = Color(0x88000000)
 )
 
-private data class HostSaltColors(
-    val highlight: Color,
-    val background: Color,
-    val subBackground: Color,
-    val popup: Color,
-    val stroke: Color,
-    val text: Color,
-    val subText: Color
+internal data class HostSidebarStyle(
+    val selectedBg: Color,
+    val hoverBg: Color,
+    val textColor: Color,
+    val selectedTextColor: Color,
+    val textStyle: TextStyle,
+    val selectedTextStyle: TextStyle,
+    val showIndicator: Boolean
 )
-
-@OptIn(InternalComposeApi::class)
-@Composable
-private fun rememberHostSaltColors(): HostSaltColors? {
-    val composer = currentComposer
-    return runCatching {
-        val themeCls = HostThemeMembers.type(SpwHostSymbols.SALT_THEME_CLASS)
-        val themeInstance = themeCls.hostThemeField(SpwHostSymbols.SALT_THEME_INSTANCE).get(null)
-        val colorsObj = themeCls.hostThemeMethod(SpwHostSymbols.SALT_THEME_COLORS_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
-            .invoke(themeInstance, composer, 0) ?: return null
-        val cls = colorsObj.javaClass
-        fun readColor(methodName: String): Color? {
-            val raw = (cls.hostThemeMethod(methodName).invoke(colorsObj) as? Long) ?: return null
-            if (raw == 0L || raw == 16L) return null
-            return Color(raw.toULong())
-        }
-        val bg = readColor(SpwHostSymbols.SALT_COLORS_BACKGROUND_METHOD) ?: return null
-        val subBg = readColor(SpwHostSymbols.SALT_COLORS_SUB_BACKGROUND_METHOD) ?: bg
-        val text = readColor(SpwHostSymbols.SALT_COLORS_TEXT_METHOD) ?: return null
-        val subText = readColor(SpwHostSymbols.SALT_COLORS_SUB_TEXT_METHOD) ?: text.copy(alpha = 0.72f)
-        val highlight = readColor(SpwHostSymbols.SALT_COLORS_HIGHLIGHT_METHOD) ?: Color(0xFF0088FF)
-        val popup = readColor(SpwHostSymbols.SALT_COLORS_POPUP_METHOD) ?: bg
-        val stroke = readColor(SpwHostSymbols.SALT_COLORS_STROKE_METHOD) ?: text.copy(alpha = 0.12f)
-        HostSaltColors(
-            highlight = highlight,
-            background = bg,
-            subBackground = subBg,
-            popup = popup,
-            stroke = stroke,
-            text = text,
-            subText = subText
-        )
-    }.onFailure { err ->
-        AuraLog.warnOnce("host-salt-colors", "读取宿主 SaltTheme.colors 失败，回退至内置色板", err)
-    }.getOrNull()
-}
 
 private fun readHostWindowStyleName(): String {
     return runCatching {
@@ -236,38 +206,38 @@ private fun rememberHostContentSurfaceTint(): Color? {
     }.getOrNull()
 }
 
+/**
+ * 直接从宿主 SaltUI 的 [SaltTheme] 读取颜色、深浅色与字体族，
+ * 仅针对 SPW 特有的窗口材质与主画布叠加色做轻量适配。
+ */
 @Composable
 internal fun rememberSpwPalette(): SpwPalette {
-    val systemDark = isSystemInDarkTheme()
-    val hostDark = rememberHostDarkTheme(systemDark)
-    val fontFamily = rememberHostFontFamily()
-    val hostColors = rememberHostSaltColors()
+    val saltColors: SaltColors = SaltTheme.colors
+    val hostDark = SaltTheme.configs.isDarkTheme
+    val fontFamily = SaltTheme.textStyles.main.fontFamily
     val contentTint = rememberHostContentSurfaceTint()
     val windowStyle = readHostWindowStyleName()
     val isTranslucentBackdrop = (windowStyle.isNotBlank() && windowStyle != "None") || hasHostCustomWallpaper()
     val useTransparentCanvas = EmbeddedUiHooks.isHostContentHiddenHookActive
 
     if (!hostDark) {
-        val baseBg = hostColors?.background?.takeIf { it.alpha >= 0.95f } ?: Color(0xFFF3F3F3)
+        val baseBg = saltColors.background.takeIf { it.alpha >= 0.95f } ?: Color(0xFFF3F3F3)
         val fallbackCanvas = (contentTint ?: Color(0x64FFFFFF)).compositeOver(baseBg)
         val canvasBg = if (useTransparentCanvas) Color.Transparent else fallbackCanvas
-        if (hostColors == null) {
-            return LightSpwPalette.copy(fontFamily = fontFamily, canvasBg = canvasBg)
-        }
-        val highlight = hostColors.highlight
-        val border = hostColors.stroke.let { s ->
+        val highlight = saltColors.highlight
+        val border = saltColors.stroke.let { s ->
             if (s.alpha < 0.08f) Color(0x1A000000) else s
         }
-        val popupBg = if (hostColors.popup.alpha >= 0.95f) {
-            hostColors.popup
+        val popupBg = if (saltColors.popup.alpha >= 0.95f) {
+            saltColors.popup
         } else {
-            hostColors.popup.compositeOver(Color.White)
+            saltColors.popup.compositeOver(Color.White)
         }
         // 保留 4 种浅色样式各自的原生半透明卡片色（None #80FFFFFF / Acrylic #33FFFFFF / Mica #B9FFFFFF / MicaAlt #99FFFFFF）
-        val cardBg = hostColors.subBackground
+        val cardBg = saltColors.subBackground
         val inputBg = if (isTranslucentBackdrop) Color(0x88FFFFFF) else LightSpwPalette.inputBg
         val assistantBg = if (isTranslucentBackdrop) {
-            hostColors.subBackground
+            saltColors.subBackground
         } else {
             Color(0xCCFFFFFF)
         }
@@ -279,36 +249,37 @@ internal fun rememberSpwPalette(): SpwPalette {
             inputBg = inputBg,
             border = border,
             borderSubtle = border.copy(alpha = (border.alpha * 0.6f).coerceAtLeast(0.06f)),
-            textPrimary = hostColors.text,
-            textSecondary = hostColors.subText,
-            textMuted = hostColors.text.copy(alpha = 0.48f),
+            textPrimary = saltColors.text,
+            textSecondary = saltColors.subText,
+            textMuted = saltColors.text.copy(alpha = 0.48f),
             accent = highlight,
             accentSoft = highlight.copy(alpha = 0.12f),
             accentBorder = highlight.copy(alpha = 0.34f),
             accentText = highlight,
             userBubbleBg = highlight.copy(alpha = 0.11f),
             userBubbleBorder = highlight.copy(alpha = 0.25f),
-            assistantBubbleBg = assistantBg
+            assistantBubbleBg = assistantBg,
+            success = saltColors.success,
+            warn = saltColors.warning,
+            error = saltColors.error,
+            errorSoft = saltColors.error.copy(alpha = 0.15f)
         )
     }
 
-    val baseBg = hostColors?.background?.takeIf { it.alpha >= 0.95f } ?: Color(0xFF202020)
+    val baseBg = saltColors.background.takeIf { it.alpha >= 0.95f } ?: Color(0xFF202020)
     val fallbackCanvas = (contentTint ?: Color(0x1E3A3A3A)).compositeOver(baseBg)
     val canvasBg = if (useTransparentCanvas) Color.Transparent else fallbackCanvas
-    if (hostColors == null) {
-        return DarkSpwPalette.copy(fontFamily = fontFamily, canvasBg = canvasBg)
-    }
-    val highlight = hostColors.highlight
-    val border = hostColors.stroke.let { s ->
+    val highlight = saltColors.highlight
+    val border = saltColors.stroke.let { s ->
         if (s.alpha < 0.08f) Color(0x1AEBEEF1) else s
     }
-    val popupBg = if (hostColors.popup.alpha >= 0.95f) {
-        hostColors.popup
+    val popupBg = if (saltColors.popup.alpha >= 0.95f) {
+        saltColors.popup
     } else {
-        hostColors.popup.compositeOver(DarkSpwPalette.popupBg)
+        saltColors.popup.compositeOver(DarkSpwPalette.popupBg)
     }
     // 保留 4 种深色样式各自的原生半透明卡片色（None #08FFFFFF / Acrylic·Mica·MicaAlt #0DFFFFFF）
-    val cardBg = hostColors.subBackground
+    val cardBg = saltColors.subBackground
     return DarkSpwPalette.copy(
         fontFamily = fontFamily,
         canvasBg = canvasBg,
@@ -316,113 +287,115 @@ internal fun rememberSpwPalette(): SpwPalette {
         popupBg = popupBg,
         border = border,
         borderSubtle = border.copy(alpha = (border.alpha * 0.6f).coerceAtLeast(0.06f)),
-        textPrimary = hostColors.text,
-        textSecondary = hostColors.subText,
-        textMuted = hostColors.text.copy(alpha = 0.48f),
+        textPrimary = saltColors.text,
+        textSecondary = saltColors.subText,
+        textMuted = saltColors.text.copy(alpha = 0.48f),
         accentSoft = highlight.copy(alpha = 0.16f),
         accentBorder = highlight.copy(alpha = 0.38f),
         accentText = highlight,
         userBubbleBg = Color(0xFF0088FF).copy(alpha = 0.17f),
-        userBubbleBorder = highlight.copy(alpha = 0.34f)
+        userBubbleBorder = highlight.copy(alpha = 0.34f),
+        success = saltColors.success,
+        warn = saltColors.warning,
+        error = saltColors.error,
+        errorSoft = saltColors.error.copy(alpha = 0.20f)
     )
 }
 
-@OptIn(InternalComposeApi::class)
-@Composable
-internal fun rememberHostFontFamily(): FontFamily? {
-    val composer = currentComposer
-    return runCatching {
-        val cls = HostThemeMembers.type(SpwHostSymbols.SALT_THEME_CLASS)
-        val instance = cls.hostThemeField(SpwHostSymbols.SALT_THEME_INSTANCE).get(null)
-        val styles = cls.hostThemeMethod(SpwHostSymbols.SALT_THEME_TEXT_STYLES_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
-            .invoke(instance, composer, 0)
-        (styles.javaClass.hostThemeMethod(SpwHostSymbols.SALT_TEXT_STYLE_MAIN_METHOD).invoke(styles) as TextStyle).fontFamily
-    }.onFailure { err ->
-        AuraLog.warnOnce("host-font-family", "读取宿主正文字体失败，回退至默认字体", err)
-    }.getOrNull()
-}
-
-private fun rememberHostDarkTheme(systemDark: Boolean): Boolean {
-    return runCatching {
-        val appConfigCls = HostThemeMembers.type(SpwHostSymbols.APP_CONFIG_CLASS)
-        val instance = appConfigCls.hostThemeField("INSTANCE").get(null)
-        val themeEnum = appConfigCls.hostThemeMethod("getLightDarkTheme").invoke(instance)
-        when (themeEnum?.toString()) {
-            "Light" -> false
-            "Dark" -> true
-            else -> systemDark
-        }
-    }.getOrDefault(systemDark)
-}
-
 /**
- * 直接从 SPW 宿主 CompositionLocal 读取原生 SidebarItemStyle 的选中/悬停背景色（Exact 64-bit Color），
- * 确保浅色、深色、壁纸与亚克力主题下与「音乐库 / 设置」等原生侧边栏项 100% 同色。
+ * 直接从 SPW 宿主 CompositionLocal 读取原生 SidebarItemStyle（背景色、文字色、字体样式、指示条显隐），
+ * 缺失时回退至 SaltUI [SaltTheme] 默认风格，确保与「音乐库 / 设置」等原生侧边栏项 100% 一致。
  */
 @Composable
-internal fun rememberHostSidebarBgColors(palette: SpwPalette): Pair<Color, Color> {
+internal fun rememberHostSidebarStyle(palette: SpwPalette): HostSidebarStyle {
+    val defaultTextStyle = SaltTheme.textStyles.main.copy(fontWeight = FontWeight.Normal)
+    val fallbackSelectedBg = SaltTheme.colors.subText.copy(alpha = 0.05f)
+    val fallbackHoverBg = SaltTheme.colors.subText.copy(alpha = 0.05f)
+    val fallback = HostSidebarStyle(
+        selectedBg = if (fallbackSelectedBg.alpha > 0f) fallbackSelectedBg else palette.sidebarSelectedBg,
+        hoverBg = if (fallbackHoverBg.alpha > 0f) fallbackHoverBg else palette.sidebarSelectedBg.copy(alpha = palette.sidebarSelectedBg.alpha * 0.65f),
+        textColor = SaltTheme.colors.text,
+        selectedTextColor = SaltTheme.colors.text,
+        textStyle = defaultTextStyle,
+        selectedTextStyle = defaultTextStyle,
+        showIndicator = true
+    )
+
     val local = remember {
         runCatching {
             val cls = HostThemeMembers.type(SpwHostSymbols.SIDEBAR_ITEM_LAYOUT_CLASS)
             cls.hostThemeMethod(SpwHostSymbols.SIDEBAR_ITEM_STYLE_LOCAL_GETTER).invoke(null) as? CompositionLocal<*>
         }.getOrNull()
     }
-    val style = local?.current
-    return remember(style, palette) {
-        val fallbackHover = palette.sidebarSelectedBg.copy(alpha = palette.sidebarSelectedBg.alpha * 0.65f)
-        if (style == null) {
-            palette.sidebarSelectedBg to fallbackHover
-        } else {
-            runCatching {
-                val bgMethod = style.javaClass.hostThemeMethod(
-                    SpwHostSymbols.SIDEBAR_STYLE_BG_METHOD,
-                    Boolean::class.javaPrimitiveType,
-                    Boolean::class.javaPrimitiveType
-                )
-                EmbeddedUiHooks.bypassSidebarStyleMask = true
-                val (selRaw, hovRaw) = try {
-                    val s = (bgMethod.invoke(style, true, false) as? Long) ?: 0L
-                    val h = (bgMethod.invoke(style, false, true) as? Long) ?: 0L
-                    s to h
-                } finally {
-                    EmbeddedUiHooks.bypassSidebarStyleMask = false
+    val style = local?.current ?: return fallback
+
+    return remember(style, fallback) {
+        runCatching {
+            val cls = style.javaClass
+            val bgMethod = cls.hostThemeMethod(
+                SpwHostSymbols.SIDEBAR_STYLE_BG_METHOD,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType
+            )
+            val textColorMethod = cls.hostThemeMethod(
+                SpwHostSymbols.SIDEBAR_STYLE_TEXT_COLOR_METHOD,
+                Boolean::class.javaPrimitiveType
+            )
+            val textStyleMethod = cls.hostThemeMethod(
+                SpwHostSymbols.SIDEBAR_STYLE_TEXT_STYLE_METHOD,
+                Boolean::class.javaPrimitiveType
+            )
+            val indicatorMethod = cls.hostThemeMethod(SpwHostSymbols.SIDEBAR_STYLE_INDICATOR_METHOD)
+
+            EmbeddedUiHooks.bypassSidebarStyleMask = true
+            try {
+                fun decodeColor(raw: Any?, default: Color): Color {
+                    val v = (raw as? Long) ?: return default
+                    return if (v == 0L || v == 16L) default else Color(v.toULong())
                 }
-                val selColor = if (selRaw != 0L && selRaw != 16L) Color(selRaw.toULong()) else palette.sidebarSelectedBg
-                val hovColor = if (hovRaw != 0L && hovRaw != 16L) Color(hovRaw.toULong()) else selColor.copy(alpha = selColor.alpha * 0.65f)
-                selColor to hovColor
-            }.onFailure { err ->
-                AuraLog.warnOnce("host-sidebar-bg", "读取宿主 SidebarItemStyle 背景色失败，回退至内置色板", err)
-            }.getOrDefault(palette.sidebarSelectedBg to fallbackHover)
-        }
+                val selBg = decodeColor(bgMethod.invoke(style, true, false), fallback.selectedBg)
+                val hovBg = decodeColor(bgMethod.invoke(style, false, true), fallback.hoverBg)
+                val normalTextColor = decodeColor(textColorMethod.invoke(style, false), fallback.textColor)
+                val selTextColor = decodeColor(textColorMethod.invoke(style, true), fallback.selectedTextColor)
+                val normalTextStyle = (textStyleMethod.invoke(style, false) as? TextStyle) ?: fallback.textStyle
+                val selTextStyle = (textStyleMethod.invoke(style, true) as? TextStyle) ?: fallback.selectedTextStyle
+                val showIndicator = (indicatorMethod.invoke(style) as? Boolean) ?: fallback.showIndicator
+                HostSidebarStyle(
+                    selectedBg = selBg,
+                    hoverBg = hovBg,
+                    textColor = normalTextColor,
+                    selectedTextColor = selTextColor,
+                    textStyle = normalTextStyle,
+                    selectedTextStyle = selTextStyle,
+                    showIndicator = showIndicator
+                )
+            } finally {
+                EmbeddedUiHooks.bypassSidebarStyleMask = false
+            }
+        }.onFailure { err ->
+            AuraLog.warnOnce("host-sidebar-style", "读取宿主 SidebarItemStyle 失败，回退至 SaltTheme 默认样式", err)
+        }.getOrDefault(fallback)
     }
 }
 
 /**
- * 直接从 SPW 宿主 BasicScreenDefaults 读取原生页面顶部安全边距与 DesktopTitleBar 高度，
- * 确保与「音乐库 / 文件夹 / 设置 / 统计」切换时标题垂直位置 100% 像素级对齐。
+ * 直接通过 SaltUI [BasicScreenDefaults.ContentPadding] 读取原生页面顶部安全边距，
+ * 搭配 SaltUI DesktopTitleBar 标准高度 56.dp，确保与宿主页面标题垂直位置 100% 对齐。
  */
-@OptIn(InternalComposeApi::class)
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 internal fun rememberHostScreenHeaderMetrics(): Pair<Dp, Dp> {
-    val composer = currentComposer
-    return runCatching {
-        val cls = HostThemeMembers.type(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_CLASS)
-        val instance = cls.hostThemeField(SpwHostSymbols.BASIC_SCREEN_DEFAULTS_INSTANCE).get(null)
-        val titleBarHeight = (cls.hostThemeMethod(SpwHostSymbols.BASIC_SCREEN_TITLE_BAR_HEIGHT_METHOD).invoke(instance) as? Float)?.dp ?: 56.dp
-        val paddingValues = cls.hostThemeMethod(SpwHostSymbols.BASIC_SCREEN_CONTENT_PADDING_METHOD, Composer::class.java, Int::class.javaPrimitiveType)
-            .invoke(instance, composer, 0) as? PaddingValues
-        val topInset = paddingValues?.calculateTopPadding() ?: 36.dp
-        topInset to titleBarHeight
-    }.onFailure { err ->
-        AuraLog.warnOnce("host-header-metrics", "读取宿主 BasicScreenDefaults 失败，回退至默认顶栏尺寸", err)
-    }.getOrDefault(36.dp to 56.dp)
+    val topInset = BasicScreenDefaults.ContentPadding.calculateTopPadding()
+    return topInset to 56.dp
 }
 
 @Composable
 internal fun FieldLabel(text: String, palette: SpwPalette) {
-    BasicText(
+    Text(
         text = text,
-        style = TextStyle(fontFamily = palette.fontFamily, color = palette.textSecondary, fontSize = 12.sp)
+        color = palette.textSecondary,
+        fontSize = 12.sp,
+        fontFamily = palette.fontFamily
     )
 }
 
@@ -433,31 +406,42 @@ internal fun CompactTextField(
     placeholder: String,
     palette: SpwPalette,
     visualTransformation: VisualTransformation = VisualTransformation.None,
-    singleLine: Boolean = true
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = Int.MAX_VALUE
 ) {
     var focused by remember { mutableStateOf(false) }
+    val shape = SaltTheme.shapes.medium
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) palette.accentBorder else palette.border,
+        animationSpec = auraTween(100)
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(shape)
             .background(palette.inputBg)
             .border(
-                width = 1.dp,
-                color = if (focused) palette.accentBorder else palette.border,
-                shape = RoundedCornerShape(8.dp)
+                width = if (focused) 1.dp else Dp.Hairline,
+                color = borderColor,
+                shape = shape
             )
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 11.dp, vertical = 8.dp)
     ) {
         if (value.isEmpty()) {
-            BasicText(
+            Text(
                 text = placeholder,
-                style = TextStyle(fontFamily = palette.fontFamily, color = palette.textMuted, fontSize = 12.sp)
+                color = palette.textMuted,
+                fontSize = 12.sp,
+                fontFamily = palette.fontFamily
             )
         }
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
             visualTransformation = visualTransformation,
             textStyle = TextStyle(fontFamily = palette.fontFamily, color = palette.textPrimary, fontSize = 12.sp),
             cursorBrush = SolidColor(if (palette.isDark) Color.White else palette.accent),
@@ -480,25 +464,29 @@ internal fun GhostButton(
     val background by animateColorAsState(
         if (selected || hovered) palette.hoverBg else palette.cardBg, auraTween(100)
     )
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(background)
-            .border(1.dp, palette.border, RoundedCornerShape(8.dp))
-            .hoverable(interactionSource = interactionSource)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
+    BasicButton(
+        onClick = onClick,
+        modifier = Modifier.hoverable(interactionSource = interactionSource),
+        size = ControlSize.Small,
+        shape = ButtonDefaults.shape,
+        colors = ButtonColors(
+            containerColor = background,
+            contentColor = palette.textPrimary,
+            disabledContainerColor = palette.cardBg,
+            disabledContentColor = palette.textMuted
+        ),
+        border = BorderStroke(Dp.Hairline, palette.border),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+        interactionSource = interactionSource
     ) {
-        BasicText(
+        Text(
             text = text,
-            style = TextStyle(
-                fontFamily = palette.fontFamily,
-                color = palette.textPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            maxLines = 1
+            color = palette.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = palette.fontFamily,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -519,30 +507,29 @@ internal fun SoftTagButton(
         bg.alpha >= 0.6f -> bg.copy(alpha = (bg.alpha * 0.88f).coerceAtLeast(0.75f))
         else -> bg.copy(alpha = (bg.alpha + 0.07f).coerceAtMost(0.24f))
     }
-    val baseMod = Modifier
-        .clip(RoundedCornerShape(8.dp))
-        .background(effectiveBg)
-    val mod = if (borderColor != null) {
-        baseMod.border(1.dp, borderColor, RoundedCornerShape(8.dp))
-    } else {
-        baseMod
-    }
-    Box(
-        modifier = mod
-            .hoverable(interactionSource = interactionSource)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
+    BasicButton(
+        onClick = onClick,
+        modifier = Modifier.hoverable(interactionSource = interactionSource),
+        size = ControlSize.Small,
+        shape = ButtonDefaults.shape,
+        colors = ButtonColors(
+            containerColor = effectiveBg,
+            contentColor = fg,
+            disabledContainerColor = bg.copy(alpha = 0.5f),
+            disabledContentColor = fg.copy(alpha = 0.55f)
+        ),
+        border = borderColor?.let { BorderStroke(Dp.Hairline, it) },
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+        interactionSource = interactionSource
     ) {
-        BasicText(
+        Text(
             text = text,
-            style = TextStyle(
-                fontFamily = fontFamily,
-                color = fg,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            maxLines = 1
+            color = fg,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = fontFamily,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

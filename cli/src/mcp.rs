@@ -10,7 +10,7 @@ type Output = Arc<Mutex<io::Stdout>>;
 type Active = Arc<Mutex<Vec<(Value, Arc<Cancellation>)>>>;
 const MAX_IN_FLIGHT: usize = 4;
 fn send(out: &Output, value: Value) {
-    let mut out = out.lock().unwrap();
+    let mut out = bridge::lock_unpoisoned(out);
     let _ = writeln!(out, "{value}");
     let _ = out.flush();
 }
@@ -166,9 +166,7 @@ pub fn run() -> i32 {
                 ready = true;
             }
             if method == "notifications/cancelled" {
-                let target = active
-                    .lock()
-                    .unwrap()
+                let target = bridge::lock_unpoisoned(&active)
                     .iter()
                     .find(|(id, _)| params["requestId"] == *id)
                     .map(|(_, cancel)| cancel.clone());
@@ -216,7 +214,7 @@ pub fn run() -> i32 {
             continue;
         }
         workers.retain(|worker| !worker.is_finished());
-        let mut slot = active.lock().unwrap();
+        let mut slot = bridge::lock_unpoisoned(&active);
         if slot.iter().any(|(request_id, _)| *request_id == id) {
             error(&out, &id, -32600, "同一会话不能重复使用正在执行的请求 ID。");
             continue;
@@ -251,12 +249,10 @@ pub fn run() -> i32 {
                 Err(message) => error(&out, &id, -32000, &message),
             }
             // 响应写出后释放名额，输出背压时也保持工作线程有界。
-            active.lock().unwrap().retain(|(request_id, _)| *request_id != id);
+            bridge::lock_unpoisoned(&active).retain(|(request_id, _)| *request_id != id);
         }));
     }
-    let cancellations: Vec<_> = active
-        .lock()
-        .unwrap()
+    let cancellations: Vec<_> = bridge::lock_unpoisoned(&active)
         .iter()
         .map(|(_, cancel)| cancel.clone())
         .collect();

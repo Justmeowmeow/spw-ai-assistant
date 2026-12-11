@@ -5,6 +5,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,9 +27,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.BasicButton
+import com.moriafly.salt.ui.ButtonColors
+import com.moriafly.salt.ui.ButtonDefaults
+import com.moriafly.salt.ui.Card
+import com.moriafly.salt.ui.ControlSize
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Composable
@@ -150,7 +162,7 @@ internal fun ChatInputArea(
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (inputText.isEmpty()) {
-                    BasicText(
+                    Text(
                         text = if (quotes.isNotEmpty()) {
                             "补充问题，或直接发送引用…"
                         } else if (controller.isBusy) {
@@ -158,11 +170,9 @@ internal fun ChatInputArea(
                         } else {
                             "问问 Aura 你的听歌品味，或输入 / 使用快捷指令..."
                         },
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = palette.textMuted,
-                            fontSize = 13.sp
-                        ),
+                        color = palette.textMuted,
+                        fontSize = 13.sp,
+                        fontFamily = palette.fontFamily,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -256,53 +266,36 @@ internal fun ChatInputArea(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val pickerInteraction = remember { MutableInteractionSource() }
-                    val pickerHovered by pickerInteraction.collectIsHoveredAsState()
-                    val pickerBg by animateColorAsState(targetValue = when {
-                        modelPickerExpanded -> palette.hoverBg
-                        pickerHovered -> palette.subtleBg
-                        else -> Color.Transparent
-                    }, animationSpec = auraTween(100))
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(pickerBg)
-                            .onGloballyPositioned { onModelBounds(it.boundsInRoot()) }
-                            .hoverable(interactionSource = pickerInteraction)
-                            .clickable(
-                                interactionSource = pickerInteraction,
-                                indication = null
-                            ) {
-                                if (canSwitchModels) {
-                                    onToggleModelPicker()
-                                } else {
-                                    onDismissAllPopups()
-                                    controller.openSettingsOverlay()
-                                }
+                    ComposerTriggerPill(
+                        expanded = modelPickerExpanded,
+                        palette = palette,
+                        onBounds = onModelBounds,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                        horizontalSpacing = 6.dp,
+                        onClick = {
+                            if (canSwitchModels) {
+                                onToggleModelPicker()
+                            } else {
+                                onDismissAllPopups()
+                                controller.openSettingsOverlay()
                             }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        }
                     ) {
-                        BasicText(
+                        Text(
                             text = activePreset.model.ifBlank { activePreset.name },
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = palette.textSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = palette.fontFamily,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (activePreset.name.isNotBlank() && !activePreset.name.equals(activePreset.model, ignoreCase = true)) {
-                            BasicText(
+                            Text(
                                 text = activePreset.name,
-                                style = TextStyle(
-                                    fontFamily = palette.fontFamily,
-                                    color = palette.textMuted,
-                                    fontSize = 11.sp
-                                ),
+                                color = palette.textMuted,
+                                fontSize = 11.sp,
+                                fontFamily = palette.fontFamily,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -312,81 +305,49 @@ internal fun ChatInputArea(
                         }
                     }
 
-                    // 思考强度快捷胶囊（Antigravity 风格）
-                    val effortInteraction = remember { MutableInteractionSource() }
-                    val effortHovered by effortInteraction.collectIsHoveredAsState()
+                    // 思考强度快捷胶囊（复用 SaltUI BasicButton 胶囊交互，保留原灯泡与箭头图标）
                     val isCustomEffort = activeEffort != ReasoningEffort.DEFAULT
-                    val effortBg by animateColorAsState(targetValue = when {
-                        effortPickerExpanded -> palette.hoverBg
-                        effortHovered -> palette.subtleBg
-                        else -> Color.Transparent
-                    }, animationSpec = auraTween(100))
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(effortBg)
-                            .onGloballyPositioned { onEffortBounds(it.boundsInRoot()) }
-                            .hoverable(interactionSource = effortInteraction)
-                            .clickable(
-                                interactionSource = effortInteraction,
-                                indication = null,
-                                onClick = onToggleEffortPicker
-                            )
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ComposerTriggerPill(
+                        expanded = effortPickerExpanded,
+                        palette = palette,
+                        onBounds = onEffortBounds,
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
+                        horizontalSpacing = 5.dp,
+                        onClick = onToggleEffortPicker
                     ) {
                         ReasoningBulbIcon(
                             color = if (isCustomEffort) palette.accentText else palette.textMuted,
                             size = 13.dp
                         )
-                        BasicText(
+                        Text(
                             text = "思考 · ${activeEffort.shortLabel}",
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = if (isCustomEffort) palette.textPrimary else palette.textSecondary,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (isCustomEffort) FontWeight.Medium else FontWeight.Normal
-                            ),
+                            color = if (isCustomEffort) palette.textPrimary else palette.textSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (isCustomEffort) FontWeight.Medium else FontWeight.Normal,
+                            fontFamily = palette.fontFamily,
                             maxLines = 1
                         )
                         ChevronIcon(expanded = effortPickerExpanded, color = palette.textMuted)
                     }
 
                     // `/` 快捷指令触发胶囊
-                    val slashInteraction = remember { MutableInteractionSource() }
-                    val slashHovered by slashInteraction.collectIsHoveredAsState()
-                    val slashBg by animateColorAsState(targetValue = when {
-                        slashPaletteVisible -> palette.hoverBg
-                        slashHovered -> palette.subtleBg
-                        else -> Color.Transparent
-                    }, animationSpec = auraTween(100))
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(slashBg)
-                            .onGloballyPositioned { onSlashBounds(it.boundsInRoot()) }
-                            .hoverable(interactionSource = slashInteraction)
-                            .clickable(
-                                interactionSource = slashInteraction,
-                                indication = null,
-                                onClick = onToggleSlashPalette
-                            )
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ComposerTriggerPill(
+                        expanded = slashPaletteVisible,
+                        palette = palette,
+                        onBounds = onSlashBounds,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalSpacing = 4.dp,
+                        onClick = onToggleSlashPalette
                     ) {
                         SlashCommandIcon(
                             color = if (slashPaletteVisible) palette.accentText else palette.textMuted,
                             size = 13.dp
                         )
-                        BasicText(
+                        Text(
                             text = "指令",
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = if (slashPaletteVisible) palette.textPrimary else palette.textMuted,
-                                fontSize = 11.5.sp
-                            ),
+                            color = if (slashPaletteVisible) palette.textPrimary else palette.textMuted,
+                            fontSize = 11.5.sp,
+                            fontFamily = palette.fontFamily,
                             maxLines = 1
                         )
                     }
@@ -404,6 +365,51 @@ internal fun ChatInputArea(
                 )
             }
         }
+    }
+}
+
+/** 复用 SaltUI BasicButton 的胶囊交互、无障碍角色与键盘焦点框，承载输入栏底部触发器并保留原有图标。 */
+@Composable
+private fun ComposerTriggerPill(
+    expanded: Boolean,
+    palette: SpwPalette,
+    onBounds: (Rect) -> Unit,
+    contentPadding: PaddingValues,
+    horizontalSpacing: Dp,
+    onClick: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            expanded -> palette.hoverBg
+            hovered -> palette.subtleBg
+            else -> Color.Transparent
+        },
+        animationSpec = auraTween(100)
+    )
+    BasicButton(
+        onClick = onClick,
+        modifier = Modifier
+            .onGloballyPositioned { onBounds(it.boundsInRoot()) }
+            .hoverable(interactionSource = interactionSource),
+        size = ControlSize.Small,
+        shape = ButtonDefaults.shape,
+        colors = ButtonColors(
+            containerColor = containerColor,
+            contentColor = palette.textSecondary,
+            disabledContainerColor = Color.Transparent,
+            disabledContentColor = palette.textMuted
+        ),
+        contentPadding = contentPadding,
+        interactionSource = interactionSource
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+            content = content
+        )
     }
 }
 
@@ -454,6 +460,7 @@ internal fun ComposerActionButtons(
     }
 }
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 private fun QueuedPromptsStrip(
     queued: List<QueuedPrompt>,
@@ -464,15 +471,18 @@ private fun QueuedPromptsStrip(
     onSendNextNow: () -> Unit,
     onClearAll: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.subtleBg)
-            .border(1.dp, palette.borderSubtle, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SaltTheme.shapes.large,
+        color = palette.subtleBg,
+        border = BorderStroke(1.dp, palette.borderSubtle)
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -483,18 +493,16 @@ private fun QueuedPromptsStrip(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 QueueListIcon(color = palette.accentText, size = 12.dp)
-                BasicText(
+                Text(
                     text = if (isBusy) {
                         "待发送队列 (${queued.size}) · 当前回复完成后自动依次发送"
                     } else {
                         "待发送队列 (${queued.size})"
                     },
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = palette.fontFamily
                 )
             }
 
@@ -505,16 +513,14 @@ private fun QueuedPromptsStrip(
                 if (!isBusy) {
                     val sendNowInteraction = remember { MutableInteractionSource() }
                     val sendNowHovered by sendNowInteraction.collectIsHoveredAsState()
-                    BasicText(
+                    Text(
                         text = "立即发送",
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = if (sendNowHovered) palette.textPrimary else palette.accentText,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
+                        color = if (sendNowHovered) palette.textPrimary else palette.accentText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = palette.fontFamily,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
+                            .clip(SaltTheme.shapes.small)
                             .hoverable(interactionSource = sendNowInteraction)
                             .clickable(onClick = onSendNextNow)
                             .padding(horizontal = 5.dp, vertical = 1.dp)
@@ -522,15 +528,13 @@ private fun QueuedPromptsStrip(
                 }
                 val clearInteraction = remember { MutableInteractionSource() }
                 val clearHovered by clearInteraction.collectIsHoveredAsState()
-                BasicText(
+                Text(
                     text = "清空",
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = if (clearHovered) palette.error else palette.textMuted,
-                        fontSize = 11.sp
-                    ),
+                    color = if (clearHovered) palette.error else palette.textMuted,
+                    fontSize = 11.sp,
+                    fontFamily = palette.fontFamily,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
+                        .clip(SaltTheme.shapes.small)
                         .hoverable(interactionSource = clearInteraction)
                         .clickable(onClick = onClearAll)
                         .padding(horizontal = 5.dp, vertical = 1.dp)
@@ -556,7 +560,7 @@ private fun QueuedPromptsStrip(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(SaltTheme.shapes.medium)
                         .background(if (rowHovered) palette.hoverBg else Color.Transparent)
                         .hoverable(interactionSource = rowInteraction)
                         .clickable { onPullToInput(item) }
@@ -571,28 +575,24 @@ private fun QueuedPromptsStrip(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(SaltTheme.shapes.small)
                                 .background(palette.accentSoft)
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            BasicText(
+                            Text(
                                 text = "${idx + 1}",
-                                style = TextStyle(
-                                    fontFamily = palette.fontFamily,
-                                    color = palette.accentText,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                color = palette.accentText,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = palette.fontFamily
                             )
                         }
-                        BasicText(
+                        Text(
                             text = item.text.replace('\n', ' '),
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = palette.textPrimary,
-                                fontSize = 12.sp
-                            ),
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            fontFamily = palette.fontFamily,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -608,7 +608,7 @@ private fun QueuedPromptsStrip(
                             Box(
                                 modifier = Modifier
                                     .size(20.dp)
-                                    .clip(RoundedCornerShape(5.dp))
+                                    .clip(SaltTheme.shapes.small)
                                     .background(if (editHovered) palette.subtleBg else Color.Transparent)
                                     .hoverable(interactionSource = editInteraction)
                                     .clickable { onPullToInput(item) },
@@ -623,7 +623,7 @@ private fun QueuedPromptsStrip(
                         Box(
                             modifier = Modifier
                                 .size(20.dp)
-                                .clip(RoundedCornerShape(5.dp))
+                                .clip(SaltTheme.shapes.small)
                                 .background(if (removeHovered) palette.errorSoft else Color.Transparent)
                                 .hoverable(interactionSource = removeInteraction)
                                 .clickable { onRemove(item.id) },
@@ -637,6 +637,7 @@ private fun QueuedPromptsStrip(
                     }
                 }
             }
+        }
         }
     }
 }

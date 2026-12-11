@@ -43,8 +43,6 @@ class QuotedComposerSendTest {
             val expected = composeQuotedPrompt(input, quotes)
             var focused by mutableStateOf(false)
             val requester = FocusRequester()
-            val palette = Class.forName("com.spw.ai.assistant.AiThemeKt").getDeclaredField("LightSpwPalette")
-                .apply { isAccessible = true }.get(null) as SpwPalette
             try {
                 controller.savePreset(ApiPreset(id = "fixture", name = "fixture", providerId = ApiProvider.OLLAMA.id,
                     baseUrl = "http://127.0.0.1", apiKey = "", model = "fixture"))
@@ -55,7 +53,7 @@ class QuotedComposerSendTest {
                 }
                 P1UiProbeTest.Harness(IntSize(900, 400)).use { h ->
                     h.scene.setContent {
-                        CompositionLocalProvider(LocalAuraReducedMotion provides true) {
+                        TestSaltTheme { palette ->
                             ChatInputArea(controller, palette, input, focused, false, false, false, emptyList(), 0,
                                 onToggleModelPicker = {}, onToggleEffortPicker = {}, onToggleSlashPalette = {},
                                 onDismissAllPopups = {}, onSlashMoveSelection = {}, onExecuteSlashCommand = { error("unexpected command") },

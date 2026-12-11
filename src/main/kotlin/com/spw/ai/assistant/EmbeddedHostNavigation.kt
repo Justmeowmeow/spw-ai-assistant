@@ -14,14 +14,12 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocal
 import androidx.compose.runtime.LaunchedEffect
@@ -34,11 +32,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
+import com.moriafly.salt.ui.screen.TitleBarButton
 
 @Composable
 internal fun rememberHostNavigator(): Any? {
@@ -124,6 +123,13 @@ fun HostSidebarSelectionSync(isOpen: Boolean, openTriggerSeq: Int = 0) {
     }
 }
 
+/**
+ * 侧边栏 Aura 入口，严格对齐 SPW 原生 SidebarItemLayout 与 SaltUI 尺寸/形状/字体：
+ * - 外边距 horizontal = SaltTheme.dimens.padding (16.dp), vertical = 2.dp
+ * - 高度 36.dp，圆角 SaltTheme.shapes.medium
+ * - 内边距 horizontal = 6.dp，图标容器 28.dp（图标 SaltTheme.dimens.itemIcon = 20.dp）
+ * - 图标与文字间距 SaltTheme.dimens.padding (16.dp)，文字使用 SaltUI Text 与宿主 SidebarItemStyle
+ */
 @Composable
 fun EmbeddedSidebarEntry(
     selected: Boolean,
@@ -146,90 +152,76 @@ fun EmbeddedSidebarEntry(
         }
     }
 
-    val (nativeSelectedBg, nativeHoverBg) = rememberHostSidebarBgColors(palette)
+    val sidebarStyle = rememberHostSidebarStyle(palette)
     val targetBg = when {
-        selected -> nativeSelectedBg
-        isHovered -> nativeHoverBg
+        selected -> sidebarStyle.selectedBg
+        isHovered -> sidebarStyle.hoverBg
         else -> Color.Transparent
     }
     val bg by animateColorAsState(targetValue = targetBg, animationSpec = auraTween(140))
-    val labelColor = if (selected) palette.textPrimary else palette.textPrimary.copy(alpha = 0.86f)
+    val labelColor = if (selected) sidebarStyle.selectedTextColor else sidebarStyle.textColor
+    val labelStyle = if (selected) sidebarStyle.selectedTextStyle else sidebarStyle.textStyle
+    val dimens = SaltTheme.dimens
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 2.dp)
-            .height(36.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .padding(horizontal = dimens.padding, vertical = 2.dp)
+            .clip(SaltTheme.shapes.medium)
             .background(bg)
+            .heightIn(min = 36.dp, max = 36.dp)
             .hoverable(interactionSource = interactionSource)
             .clickable(onClick = onClick)
     ) {
-        AnimatedVisibility(
-            visibleState = auraVisibilityState(selected),
-            enter = fadeIn(auraTween(150)) + expandVertically(auraTween(160), expandFrom = Alignment.CenterVertically),
-            exit = shrinkVertically(auraTween(130), shrinkTowards = Alignment.CenterVertically) + fadeOut(auraTween(130)),
-            modifier = Modifier.align(Alignment.CenterStart)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(16.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(palette.accent)
-            )
-        }
         Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 5.dp, end = 10.dp),
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier.size(28.dp),
                 contentAlignment = Alignment.Center
             ) {
-                AiMusicIcon(size = 20.dp)
+                AiMusicIcon(size = dimens.itemIcon)
             }
-            Spacer(Modifier.width(12.dp))
-            BasicText(
+            Spacer(Modifier.width(dimens.padding))
+            Text(
                 text = "Aura",
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = labelColor,
-                    fontSize = 14.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                ),
+                modifier = Modifier.weight(1f),
+                color = labelColor,
+                style = labelStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+        AnimatedVisibility(
+            visibleState = auraVisibilityState(selected && sidebarStyle.showIndicator),
+            enter = fadeIn(auraTween(150)) + expandVertically(auraTween(160), expandFrom = Alignment.CenterVertically),
+            exit = shrinkVertically(auraTween(130), shrinkTowards = Alignment.CenterVertically) + fadeOut(auraTween(130)),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            Spacer(
+                modifier = Modifier
+                    .size(width = 3.dp, height = 16.dp)
+                    .clip(CircleShape)
+                    .background(SaltTheme.colors.highlight)
             )
         }
     }
 }
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 fun EmbeddedTopBarEntry(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val palette = rememberSpwPalette()
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-    val targetBg = when {
-        isHovered -> palette.hoverBg
-        else -> Color.Transparent
-    }
-    val bg by animateColorAsState(targetValue = targetBg, animationSpec = auraTween(140))
-
-    Box(
+    TitleBarButton(
+        onClick = onClick,
         modifier = modifier
-            .size(width = 36.dp, height = 32.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
-            .hoverable(interactionSource = interactionSource)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
     ) {
-        AiMusicIcon(size = 20.dp)
+        AiMusicIcon(size = SaltTheme.dimens.itemIcon)
     }
 }

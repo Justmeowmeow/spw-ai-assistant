@@ -36,6 +36,24 @@ class A21BoundaryTest {
     }
 
     @Test
+    fun `session and account collaborators have no UI host conversation or executor calls`() {
+        for (name in listOf("ChatSessionFlow", "ChatGptAccountFlow")) {
+            val refs = references(name)
+            val forbidden = refs.filter {
+                it.owner.startsWith("androidx/compose/") || it.owner.startsWith(sdk) ||
+                    it.owner.startsWith(localPackage + "Spw") || it.owner == localPackage + "ConversationCoordinator" ||
+                    it.owner.startsWith("java/util/concurrent/Executors") || it.owner.endsWith("ExecutorService")
+            }
+            assertEquals(emptyList(), forbidden, name)
+        }
+        val controller = references("EmbeddedUiController")
+        assertTrue(controller.any { it.owner == localPackage + "ChatSessionFlow" && it.member == "rename" })
+        assertTrue(controller.any { it.owner == localPackage + "ChatSessionFlow" && it.member.startsWith("upsertActive") })
+        assertTrue(controller.any { it.owner == localPackage + "ChatGptAccountFlow" && it.member == "fetchSubscriptionModels" })
+        assertTrue(controller.any { it.owner == localPackage + "ChatGptAccountFlow" && it.member == "signOut" })
+    }
+
+    @Test
     fun `library service and path rules do not call host adapters`() {
         for (name in listOf("LibraryService", "PathRules")) {
             val forbidden = references(name).filter {

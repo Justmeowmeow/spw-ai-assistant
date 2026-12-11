@@ -15,13 +15,14 @@ import androidx.compose.runtime.Composer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.InternalComposeApi
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.atomic.AtomicBoolean
 import com.xuncorp.spw.workshop.api.PluginPermission
@@ -244,7 +245,7 @@ class EmbeddedUiHooks(
             ) {
                 before { param ->
                     val aiOpen = controller.isOpen
-                    if (aiOpen && param.args.isNotEmpty() && param.args[0] == true) {
+                    if (aiOpen && !bypassSidebarStyleMask && param.args.isNotEmpty() && param.args[0] == true) {
                         param.args[0] = false
                     }
                 }
@@ -260,7 +261,7 @@ class EmbeddedUiHooks(
             ) {
                 before { param ->
                     val aiOpen = controller.isOpen
-                    if (aiOpen && param.args.isNotEmpty() && param.args[0] == true) {
+                    if (aiOpen && !bypassSidebarStyleMask && param.args.isNotEmpty() && param.args[0] == true) {
                         param.args[0] = false
                     }
                 }
@@ -276,7 +277,7 @@ class EmbeddedUiHooks(
             ) {
                 before { param ->
                     val aiOpen = controller.isOpen
-                    if (aiOpen) {
+                    if (aiOpen && !bypassSidebarStyleMask) {
                         param.setResult(false)
                     }
                 }
@@ -310,7 +311,7 @@ class EmbeddedUiHooks(
             ) { call ->
                 val origModifier = (call.getArgument(0) as? Modifier) ?: Modifier.fillMaxSize()
                 val origContent = call.getArgument(1)
-                val effectiveModifier = if (controller.isOpen) origModifier.alpha(0f) else origModifier
+                val effectiveModifier = origModifier.isolateHiddenHostFocus(controller.isOpen)
                 sharedLayoutMethod.invoke(null, effectiveModifier, origContent, currentComposer, 0, 0)
             }
         }.onSuccess { handle ->
@@ -364,6 +365,12 @@ class EmbeddedUiHooks(
 /** 两个宿主 Hook 共用浮层；安装位置、优先级和起始边距仍由各自注册点决定。 */
 @Composable
 internal fun EmbeddedHostOverlay(controller: EmbeddedUiController, startInsetDp: Float) {
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(controller.isOpen, controller.openTriggerSeq, controller.showSettingsOverlay) {
+        if (controller.isOpen || controller.showSettingsOverlay) {
+            focusManager.clearFocus(force = true)
+        }
+    }
     CompositionLocalProvider(LocalAuraReducedMotion provides controller.hostPreferences.reduceMotion) {
         HostSidebarSelectionSync(isOpen = controller.isOpen, openTriggerSeq = controller.openTriggerSeq)
         AnimatedVisibility(
@@ -379,7 +386,7 @@ internal fun EmbeddedHostOverlay(controller: EmbeddedUiController, startInsetDp:
             exit = fadeOut(auraTween(120))
         ) {
             val palette = rememberSpwPalette()
-            Box(Modifier.fillMaxSize().padding(start = startInsetDp.dp)) {
+            Box(Modifier.fillMaxSize().padding(start = startInsetDp.dp).trapOverlayFocus()) {
                 HostInputShield()
                 EmbeddedSettingsModal(controller = controller, palette = palette, onDismiss = controller::closeSettingsOverlay)
             }

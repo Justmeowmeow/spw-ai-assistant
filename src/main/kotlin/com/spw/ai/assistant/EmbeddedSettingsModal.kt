@@ -1,8 +1,8 @@
 package com.spw.ai.assistant
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,10 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,14 +30,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -46,8 +46,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.Card
+import com.moriafly.salt.ui.ItemDivider
+import com.moriafly.salt.ui.ItemInfo
+import com.moriafly.salt.ui.ItemInfoType
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
+import com.moriafly.salt.ui.dialog.DialogDefaults
 import kotlin.math.abs
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 internal fun EmbeddedSettingsModal(
     controller: EmbeddedUiController,
@@ -69,8 +78,11 @@ internal fun EmbeddedSettingsModal(
     var showKey by remember { mutableStateOf(false) }
     var showModelDropdown by remember { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
+    var closeAfterMemorySave by remember { mutableStateOf(false) }
     var memoryBaseline by remember { mutableStateOf(controller.personalRules) }
     var memoryText by remember { mutableStateOf(controller.personalRules.joinToString("\n")) }
+    var mounted by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) { onDispose { mounted = false } }
     val memoryDirty = memoryText != memoryBaseline.joinToString("\n")
     LaunchedEffect(controller.personalRules) {
         if (!memoryDirty) {
@@ -114,12 +126,12 @@ internal fun EmbeddedSettingsModal(
         model != baselineModel ||
         systemPrompt != baselineSystemPrompt || memoryDirty
 
-    fun saveCurrentAndDismiss(shouldDismiss: Boolean) {
+    fun presetFromForm(): ApiPreset {
         val existingEffort = controller.presetsState.presets
             .firstOrNull { it.id == editingId }
             ?.reasoningEffort
             ?: ReasoningEffort.DEFAULT.id
-        val savedPreset = ApiPreset(
+        return ApiPreset(
             id = editingId,
             name = name.trim().ifEmpty { provider.displayName },
             providerId = provider.id,
@@ -129,6 +141,10 @@ internal fun EmbeddedSettingsModal(
             systemPrompt = systemPrompt.trim(),
             reasoningEffort = existingEffort
         )
+    }
+
+    fun saveCurrentAndDismiss(shouldDismiss: Boolean) {
+        val savedPreset = presetFromForm()
         fun finishSave() {
             controller.savePreset(preset = savedPreset)
             syncBaseline(
@@ -143,12 +159,21 @@ internal fun EmbeddedSettingsModal(
             showDiscardConfirm = false
             if (shouldDismiss) onDismiss()
         }
-        if (memoryDirty) {
+        // 模型选择只保存预设；只有显式保存并关闭才一并提交记忆草稿。
+        if (shouldDismiss && memoryDirty) {
+            closeAfterMemorySave = true
             controller.savePersonalPreferences(memoryBaseline, memoryText) { saved ->
+                if (!mounted) return@savePersonalPreferences
+                val shouldClose = closeAfterMemorySave
+                closeAfterMemorySave = false
                 if (saved) {
                     memoryBaseline = controller.personalRules
                     memoryText = controller.personalRules.joinToString("\n")
-                    finishSave()
+                    // 记忆 IO 期间用户可能已切换模型，旧表单不能覆盖新的选择或关闭新编辑。
+                    if (shouldClose && presetFromForm() == savedPreset) finishSave() else showDiscardConfirm = false
+                } else {
+                    showDiscardConfirm = false
+                    activeTab = "memory"
                 }
             }
         } else finishSave()
@@ -210,19 +235,26 @@ internal fun EmbeddedSettingsModal(
                 .padding(top = 44.dp, bottom = 88.dp, start = 20.dp, end = 20.dp),
             contentAlignment = Alignment.Center
         ) {
-            Column(
+            val modalShape = DialogDefaults.shape
+            Card(
                 modifier = Modifier
                     .widthIn(max = 640.dp).fillMaxWidth()
                     .fillMaxHeight(0.92f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.popupBg)
-                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .dropShadow(shape = modalShape, shadow = DialogDefaults.ambientShadow)
+                    .dropShadow(shape = modalShape, shadow = DialogDefaults.keyShadow)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {}
-                    )
-                    .padding(18.dp)
+                    ),
+                shape = modalShape,
+                color = palette.popupBg,
+                border = DialogDefaults.border ?: BorderStroke(Dp.Hairline, palette.border)
+            ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp)
             ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -233,19 +265,17 @@ internal fun EmbeddedSettingsModal(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    AiMusicIcon(size = 20.dp)
-                    BasicText(
+                    AiMusicIcon(size = SaltTheme.dimens.itemIcon)
+                    Text(
                         text = when (activeTab) {
                             "agent" -> "Aura · Agent 接入"
                             "memory" -> "Aura · 本地记忆"
                             else -> "Aura · 模型管理"
                         },
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = palette.textPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        color = palette.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = palette.fontFamily
                     )
                 }
                 GhostButton("关闭", palette, onClick = { requestClose() })
@@ -269,38 +299,32 @@ internal fun EmbeddedSettingsModal(
                             .padding(bottom = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        BasicText(
+                        Text(
                             text = label,
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = if (selected) palette.accentText else palette.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                            ),
+                            color = if (selected) palette.accentText else palette.textSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontFamily = palette.fontFamily,
                             modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp)
                         )
                         Box(
                             modifier = Modifier
                                 .width(64.dp)
-                                .height(2.dp)
+                                .height(2.5.dp)
+                                .clip(CircleShape)
                                 .background(if (selected) palette.accent else Color.Transparent)
                         )
                     }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(palette.borderSubtle)
-            )
+            ItemDivider(color = palette.borderSubtle, startIndent = 0.dp)
 
             Spacer(Modifier.height(12.dp))
 
             if (controller.storageWarnings.isNotEmpty()) {
-                BasicText(
-                    controller.storageWarnings.joinToString("\n"),
-                    style = TextStyle(fontFamily = palette.fontFamily, color = palette.warn, fontSize = 12.sp, lineHeight = 18.sp),
+                ItemInfo(
+                    text = controller.storageWarnings.joinToString("\n"),
+                    infoType = ItemInfoType.Warning,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
                 )
             }
@@ -309,6 +333,7 @@ internal fun EmbeddedSettingsModal(
                 PersonalPreferencesPanel(memoryText, { memoryText = it }, controller.personalPreferencesReady,
                     controller.personalPreferencesBusy, controller.personalPreferencesFeedback, palette, Modifier.weight(1f)) {
                     controller.savePersonalPreferences(memoryBaseline, memoryText) { saved ->
+                        if (!mounted) return@savePersonalPreferences
                         if (saved) {
                             memoryBaseline = controller.personalRules
                             memoryText = controller.personalRules.joinToString("\n")
@@ -511,9 +536,11 @@ internal fun EmbeddedSettingsModal(
                     StatusTone.WARN -> palette.warn
                     StatusTone.ERROR -> palette.error
                 }
-                BasicText(
+                Text(
                     text = controller.settingsFeedback,
-                    style = TextStyle(fontFamily = palette.fontFamily, color = fbColor, fontSize = 12.sp),
+                    color = fbColor,
+                    fontSize = 12.sp,
+                    fontFamily = palette.fontFamily,
                     modifier = Modifier.weight(1f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -531,12 +558,16 @@ internal fun EmbeddedSettingsModal(
             }
             }
             }
+            }
         }
 
         if (showDiscardConfirm) {
             UnsavedChangesConfirmDialog(
                 palette = palette,
-                onContinueEditing = { showDiscardConfirm = false },
+                onContinueEditing = {
+                    closeAfterMemorySave = false
+                    showDiscardConfirm = false
+                },
                 onDiscard = {
                     showDiscardConfirm = false
                     onDismiss()

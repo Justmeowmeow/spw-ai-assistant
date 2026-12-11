@@ -8,7 +8,7 @@ import java.nio.file.StandardCopyOption
 import java.util.Base64
 import java.util.UUID
 
-/** 历史只保存引用，缩略图在后台读盘时恢复；这里不拥有清理用户历史的权限。 */
+/** 历史只保存引用，缩略图在展开卡片或外部请求图片时读取；这里不拥有清理用户历史的权限。 */
 internal class CoverPreviewStore(private val directory: Path) {
     fun save(base64: String): String {
         if (base64.isEmpty()) return ""

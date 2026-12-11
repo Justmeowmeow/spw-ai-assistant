@@ -405,7 +405,8 @@ class AuraToolRegistryTest {
             onProposal = {},
             onPendingAction = pending::add
         )
-        assertTrue(deleteGuard.contains("高风险变更"))
+        assertTrue(deleteGuard.contains("待确认"))
+        assertTrue(deleteGuard.contains("尚未执行"))
         assertEquals(1, pending.size)
         assertTrue(fakeHost.deletedPlaylistIds.isEmpty())
 

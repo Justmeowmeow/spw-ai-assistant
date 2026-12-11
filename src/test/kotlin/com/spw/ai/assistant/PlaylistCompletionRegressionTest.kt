@@ -114,8 +114,9 @@ class PlaylistCompletionRegressionTest {
 
     private fun names(provider: ApiProvider, body: JSONObject): List<String> {
         val tools = body.optJSONArray("tools") ?: return emptyList()
-        return (0 until tools.length()).map { index ->
+        return (0 until tools.length()).mapNotNull { index ->
             val tool = tools.getJSONObject(index)
+            if (ProviderWebSearch.isBuiltInWebSearchTool(tool)) return@mapNotNull null
             if (provider == ApiProvider.CUSTOM) tool.getJSONObject("function").getString("name") else tool.getString("name")
         }
     }

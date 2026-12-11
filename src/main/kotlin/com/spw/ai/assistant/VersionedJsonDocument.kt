@@ -50,6 +50,7 @@ internal class VersionedJsonDocument(
     val path: Path,
     private val maximumVersion: Int,
     private val access: JsonFileAccess = NioJsonFileAccess,
+    private val prettyPrint: Boolean = true,
     private val validShape: (JSONObject) -> Boolean = { true }
 ) {
     private val lock = locks.computeIfAbsent(path.toAbsolutePath().normalize()) { Any() }
@@ -81,7 +82,7 @@ internal class VersionedJsonDocument(
 
     private fun writeLocked(value: JSONObject): JsonLoadResult.Loaded {
         check(validShape(value)) { "${path.fileName} 的待保存数据不完整。" }
-        access.writeAtomic(path, value.toString(2))
+        access.writeAtomic(path, if (prettyPrint) value.toString(2) else value.toString())
         return JsonLoadResult.Loaded(value).also { lastLoad = it }
     }
 

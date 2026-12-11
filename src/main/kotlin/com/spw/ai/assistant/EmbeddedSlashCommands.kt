@@ -2,13 +2,12 @@ package com.spw.ai.assistant
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,8 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,11 +27,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.ItemDivider
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
 
 internal enum class SlashCommandKind(val badgeLabel: String) {
     SEND_PROMPT("直达"),
@@ -170,18 +169,10 @@ internal fun SlashCommandPalette(
     onExecute: (AuraSlashCommand) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier
-            .widthIn(min = 340.dp, max = 460.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(palette.popupBg)
-            .border(1.dp, palette.border, RoundedCornerShape(13.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
-            .padding(vertical = 7.dp)
+    AuraPopupMenuSurface(
+        palette = palette,
+        modifier = modifier.widthIn(min = 340.dp, max = 460.dp),
+        contentPadding = PaddingValues(vertical = 6.dp)
     ) {
         Row(
             modifier = Modifier
@@ -195,33 +186,24 @@ internal fun SlashCommandPalette(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SlashCommandIcon(color = palette.accentText, size = 12.dp)
-                BasicText(
+                Text(
                     text = "快捷指令",
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = palette.fontFamily
                 )
             }
-            BasicText(
+            Text(
                 text = "↑↓ 选择 · Enter / Tab 执行 · Esc 关闭",
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textMuted,
-                    fontSize = 10.5.sp
-                )
+                color = palette.textMuted,
+                fontSize = 10.5.sp,
+                fontFamily = palette.fontFamily
             )
         }
 
         Spacer(Modifier.height(4.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(palette.borderSubtle)
-        )
+        ItemDivider(color = palette.borderSubtle, startIndent = 0.dp)
 
         if (commands.isEmpty()) {
             Box(
@@ -230,13 +212,11 @@ internal fun SlashCommandPalette(
                     .padding(horizontal = 14.dp, vertical = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
-                BasicText(
+                Text(
                     text = "未匹配到快捷指令，可尝试 /当前、/队列、/续写、/宝藏、/品味",
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textMuted,
-                        fontSize = 12.sp
-                    )
+                    color = palette.textMuted,
+                    fontSize = 12.sp,
+                    fontFamily = palette.fontFamily
                 )
             }
         } else {
@@ -246,7 +226,7 @@ internal fun SlashCommandPalette(
                     .fillMaxWidth()
                     .heightIn(max = 310.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 4.dp, vertical = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 commands.forEachIndexed { idx, cmd ->
@@ -256,23 +236,15 @@ internal fun SlashCommandPalette(
                     LaunchedEffect(rowHovered) {
                         if (rowHovered) onHoverIndex(idx)
                     }
-                    val rowBg = when {
-                        isSelected -> palette.hoverBg
-                        else -> Color.Transparent
-                    }
                     val iconBadgeBg = if (isSelected) palette.accentSoft else palette.subtleBg
                     val iconColor = if (isSelected) palette.accentText else palette.textSecondary
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(rowBg)
-                            .hoverable(interactionSource = rowInteraction)
-                            .clickable { onExecute(cmd) }
-                            .padding(horizontal = 9.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    AuraPopupMenuRow(
+                        palette = palette,
+                        onClick = { onExecute(cmd) },
+                        highlighted = isSelected,
+                        interactionSource = rowInteraction,
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 7.dp)
                     ) {
                         Row(
                             modifier = Modifier.weight(1f),
@@ -282,12 +254,12 @@ internal fun SlashCommandPalette(
                             Box(
                                 modifier = Modifier
                                     .size(28.dp)
-                                    .clip(RoundedCornerShape(7.dp))
+                                    .clip(SaltTheme.shapes.medium)
                                     .background(iconBadgeBg)
                                     .border(
                                         width = 1.dp,
                                         color = if (isSelected) palette.accentBorder else palette.borderSubtle,
-                                        shape = RoundedCornerShape(7.dp)
+                                        shape = SaltTheme.shapes.medium
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -299,35 +271,29 @@ internal fun SlashCommandPalette(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    BasicText(
+                                    Text(
                                         text = cmd.command,
-                                        style = TextStyle(
-                                            fontFamily = palette.fontFamily,
-                                            color = if (isSelected) palette.accentText else palette.textPrimary,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
+                                        color = if (isSelected) palette.accentText else palette.textPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = palette.fontFamily,
                                         maxLines = 1
                                     )
-                                    BasicText(
+                                    Text(
                                         text = cmd.title,
-                                        style = TextStyle(
-                                            fontFamily = palette.fontFamily,
-                                            color = palette.textPrimary,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Medium
-                                        ),
+                                        color = palette.textPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = palette.fontFamily,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                BasicText(
+                                Text(
                                     text = cmd.subtitle,
-                                    style = TextStyle(
-                                        fontFamily = palette.fontFamily,
-                                        color = palette.textSecondary,
-                                        fontSize = 11.sp
-                                    ),
+                                    color = palette.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontFamily = palette.fontFamily,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -337,23 +303,21 @@ internal fun SlashCommandPalette(
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
+                                .clip(SaltTheme.shapes.small)
                                 .background(if (isSelected) palette.accentSoft else palette.subtleBg)
                                 .border(
                                     1.dp,
                                     if (isSelected) palette.accentBorder else palette.borderSubtle,
-                                    RoundedCornerShape(5.dp)
+                                    SaltTheme.shapes.small
                                 )
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            BasicText(
+                            Text(
                                 text = cmd.kind.badgeLabel,
-                                style = TextStyle(
-                                    fontFamily = palette.fontFamily,
-                                    color = if (isSelected) palette.accentText else palette.textMuted,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                color = if (isSelected) palette.accentText else palette.textMuted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = palette.fontFamily
                             )
                         }
                     }

@@ -1,33 +1,56 @@
 package com.spw.ai.assistant
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.moriafly.salt.ui.Card
+import com.moriafly.salt.ui.ItemDivider
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
+import com.xuncorp.spw.workshop.api.WorkshopApi
+import java.awt.Desktop
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
+import java.net.URI
+import kotlinx.coroutines.delay
 
 internal sealed interface MarkdownBlock {
     data class TextBlock(val text: String) : MarkdownBlock
@@ -52,19 +75,20 @@ internal fun MarkdownContent(
         blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.TextBlock -> {
-                    val rendered = remember(block.text, palette) {
-                        renderMarkdownAnnotated(block.text, palette)
-                    }
-                    BasicText(
-                        text = rendered,
-                        modifier = Modifier.widthIn(max = ChatTextMaxWidth).fillMaxWidth(),
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
+                    val paragraphs = remember(block.text) { splitMarkdownParagraphs(block.text) }
+                    paragraphs.forEach { paragraph ->
+                        val rendered = remember(paragraph, palette) {
+                            renderMarkdownAnnotated(paragraph, palette)
+                        }
+                        Text(
+                            text = rendered,
+                            modifier = Modifier.widthIn(max = ChatTextMaxWidth).fillMaxWidth(),
                             color = palette.textPrimary,
                             fontSize = 14.sp,
-                            lineHeight = 23.sp
+                            lineHeight = 23.sp,
+                            fontFamily = palette.fontFamily
                         )
-                    )
+                    }
                 }
 
                 is MarkdownBlock.CodeBlock -> {
@@ -88,6 +112,7 @@ internal fun MarkdownContent(
     }
 }
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 private fun MarkdownCodeBlockView(
     code: String,
@@ -95,38 +120,91 @@ private fun MarkdownCodeBlockView(
     palette: SpwPalette,
     codeBg: Color
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(codeBg)
-            .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+    var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800L)
+            copied = false
+        }
+    }
+    val copyInteraction = remember(code) { MutableInteractionSource() }
+    val copyHovered by copyInteraction.collectIsHoveredAsState()
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SaltTheme.shapes.large,
+        color = codeBg,
+        border = BorderStroke(Dp.Hairline, palette.borderSubtle)
     ) {
-        if (language.isNotBlank()) {
-            BasicText(
-                text = language,
-                style = TextStyle(
-                    fontFamily = FontFamily.Monospace,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = language.ifBlank { "代码" },
                     color = palette.textMuted,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace
                 )
-            )
+                Row(
+                    modifier = Modifier
+                        .clip(SaltTheme.shapes.small)
+                        .background(if (copyHovered) palette.hoverBg else Color.Transparent)
+                        .hoverable(interactionSource = copyInteraction)
+                        .clickable {
+                            runCatching {
+                                Toolkit.getDefaultToolkit().systemClipboard
+                                    .setContents(StringSelection(code), null)
+                                copied = true
+                                WorkshopApi.ui.toast("已复制代码", WorkshopApi.Ui.ToastType.Success)
+                            }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (copied) {
+                        CheckMarkIcon(color = palette.success, size = 12.dp)
+                    } else {
+                        CopySquareIcon(
+                            color = if (copyHovered) palette.textPrimary else palette.textMuted,
+                            size = 12.dp
+                        )
+                    }
+                    Text(
+                        text = if (copied) "已复制" else "复制",
+                        color = if (copied) palette.success else if (copyHovered) palette.textPrimary else palette.textMuted,
+                        fontSize = 11.sp,
+                        fontFamily = palette.fontFamily
+                    )
+                }
+            }
+            ItemDivider(color = palette.borderSubtle, startIndent = 0.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    text = code,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    fontFamily = FontFamily.Monospace,
+                    softWrap = false
+                )
+            }
         }
-        BasicText(
-            text = code,
-            style = TextStyle(
-                fontFamily = FontFamily.Monospace,
-                color = palette.textPrimary,
-                fontSize = 13.sp,
-                lineHeight = 20.sp
-            )
-        )
     }
 }
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 private fun MarkdownTableView(
     headers: List<String>,
@@ -153,12 +231,11 @@ private fun MarkdownTableView(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.cardBg)
-            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SaltTheme.shapes.large,
+        color = palette.cardBg,
+        border = BorderStroke(1.dp, palette.border)
     ) {
         // 表头行
         Row(
@@ -173,15 +250,13 @@ private fun MarkdownTableView(
                 val styled = remember(cell, palette) {
                     buildAnnotatedString { appendInlineMarkdown(cell, palette) }
                 }
-                BasicText(
+                Text(
                     text = styled,
-                    style = TextStyle(
-                        fontFamily = palette.fontFamily,
-                        color = palette.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 19.sp
-                    ),
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 19.sp,
+                    fontFamily = palette.fontFamily,
                     modifier = Modifier.weight(weights[c])
                 )
             }
@@ -189,12 +264,7 @@ private fun MarkdownTableView(
 
         // 数据行
         rows.forEachIndexed { rIdx, row ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(palette.borderSubtle)
-            )
+            ItemDivider(color = palette.borderSubtle, startIndent = 0.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -207,14 +277,12 @@ private fun MarkdownTableView(
                     val styled = remember(cell, palette) {
                         buildAnnotatedString { appendInlineMarkdown(cell, palette) }
                     }
-                    BasicText(
+                    Text(
                         text = styled,
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = palette.textPrimary,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp
-                        ),
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        fontFamily = palette.fontFamily,
                         modifier = Modifier.weight(weights[c])
                     )
                 }
@@ -300,11 +368,41 @@ private fun splitTableRow(trimmed: String): List<String> {
     return core.split('|').map { it.trim() }
 }
 
+private val PARAGRAPH_SPLIT_REGEX = Regex("\n{2,}")
+private val ORDERED_LIST_REGEX = Regex("^(\\d+\\.)\\s+(.*)$")
+
+/** 按空行切分文本段，流式追加思考或正文时已定型的段落可直接命中 remember 缓存。 */
+internal fun splitMarkdownParagraphs(text: String): List<String> =
+    text.replace("\r\n", "\n")
+        .split(PARAGRAPH_SPLIT_REGEX)
+        .map { it.trim('\n') }
+        .filter { it.isNotBlank() }
+
+internal fun isSafeWebLinkUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase() ?: return false
+    return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+}
+
+private fun openExternalWebLink(url: String) {
+    if (!isSafeWebLinkUrl(url)) return
+    runCatching {
+        if (Desktop.isDesktopSupported()) {
+            Desktop.getDesktop().browse(URI(url))
+        }
+    }.onFailure { err ->
+        AuraLog.warnOnce("markdown-open-link", "打开外部网页链接失败", err)
+    }
+}
+
 internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): AnnotatedString =
     buildAnnotatedString {
         val lines = raw.replace("\r\n", "\n").split("\n")
         lines.forEachIndexed { lineIdx, rawLine ->
             val trimmed = rawLine.trim()
+            val orderedMatch = ORDERED_LIST_REGEX.matchEntire(trimmed)
             when {
                 trimmed == "---" || trimmed == "***" || trimmed == "___" -> {
                     withStyle(SpanStyle(color = palette.border)) {
@@ -348,6 +446,15 @@ internal fun renderMarkdownAnnotated(raw: String, palette: SpwPalette): Annotate
                     appendInlineMarkdown(trimmed.substring(2), palette)
                 }
 
+                orderedMatch != null -> {
+                    val indent = rawLine.takeWhile { it == ' ' }.length
+                    if (indent >= 2) append("  ")
+                    withStyle(SpanStyle(color = palette.accent, fontWeight = FontWeight.SemiBold)) {
+                        append("${orderedMatch.groupValues[1]} ")
+                    }
+                    appendInlineMarkdown(orderedMatch.groupValues[2], palette)
+                }
+
                 else -> {
                     appendInlineMarkdown(rawLine, palette)
                 }
@@ -364,7 +471,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     var i = 0
     val n = line.length
     while (i < n) {
-        if (line[i] == '\\' && i + 1 < n && line[i + 1] in "\\`*_{}[]()#+-.!|>") {
+        if (line[i] == '\\' && i + 1 < n && line[i + 1] in "\\`*_{}[]()#+-.!|>~") {
             append(line[i + 1])
             i += 2
             continue
@@ -395,6 +502,42 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             append(marker)
             i += count
             continue
+        }
+        if (line[i] == '[') {
+            val closeBracket = line.indexOf(']', i + 1)
+            if (closeBracket > i + 1 && closeBracket + 1 < n && line[closeBracket + 1] == '(') {
+                val closeParen = line.indexOf(')', closeBracket + 2)
+                if (closeParen > closeBracket + 2) {
+                    val label = line.substring(i + 1, closeBracket)
+                    val url = line.substring(closeBracket + 2, closeParen).trim()
+                    if (isSafeWebLinkUrl(url)) {
+                        val linkStyle = SpanStyle(
+                            color = palette.accentText,
+                            textDecoration = TextDecoration.Underline
+                        )
+                        val link = LinkAnnotation.Url(
+                            url = url,
+                            styles = TextLinkStyles(style = linkStyle),
+                            linkInteractionListener = LinkInteractionListener { openExternalWebLink(url) }
+                        )
+                        withLink(link) {
+                            appendInlineMarkdown(label, palette)
+                        }
+                        i = closeParen + 1
+                        continue
+                    }
+                }
+            }
+        }
+        if (i + 1 < n && line[i] == '~' && line[i + 1] == '~') {
+            val end = line.indexOf("~~", i + 2)
+            if (end > i + 2) {
+                withStyle(SpanStyle(color = palette.textMuted, textDecoration = TextDecoration.LineThrough)) {
+                    appendInlineMarkdown(line.substring(i + 2, end), palette)
+                }
+                i = end + 2
+                continue
+            }
         }
         if (i + 1 < n && ((line[i] == '*' && line[i + 1] == '*') || (line[i] == '_' && line[i + 1] == '_'))) {
             val marker = line.substring(i, i + 2)

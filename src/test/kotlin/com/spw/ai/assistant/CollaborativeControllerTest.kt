@@ -97,11 +97,9 @@ class CollaborativeControllerTest {
             f.store.personalPreferences.replace(emptyList(), original)
             f.ui.openSettingsOverlay("memory")
             f.ui.awaitIoForTest()
-            val palette = Class.forName("com.spw.ai.assistant.AiThemeKt").getDeclaredField("LightSpwPalette")
-                .apply { isAccessible = true }.get(null) as SpwPalette
             P1UiProbeTest.Harness(IntSize(1100, 900)).use { h ->
                 h.scene.setContent {
-                    CompositionLocalProvider(LocalAuraReducedMotion provides true) {
+                    TestSaltTheme { palette ->
                         EmbeddedSettingsModal(f.ui, palette) {}
                     }
                 }
@@ -127,12 +125,10 @@ class CollaborativeControllerTest {
             f.store.personalPreferences.replace(emptyList(), original)
             f.ui.openSettingsOverlay("memory")
             f.ui.awaitIoForTest()
-            val palette = Class.forName("com.spw.ai.assistant.AiThemeKt").getDeclaredField("LightSpwPalette")
-                .apply { isAccessible = true }.get(null) as SpwPalette
             var dismissed = false
             P1UiProbeTest.Harness(IntSize(1100, 900)).use { h ->
                 h.scene.setContent {
-                    CompositionLocalProvider(LocalAuraReducedMotion provides true) {
+                    TestSaltTheme { palette ->
                         EmbeddedSettingsModal(f.ui, palette) { dismissed = true }
                     }
                 }

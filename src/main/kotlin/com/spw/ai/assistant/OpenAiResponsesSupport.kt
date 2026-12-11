@@ -52,7 +52,8 @@ internal class ResponsesSseAccumulator {
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit = {},
         onReasoningDelta: (String) -> Unit = {},
-        onUsage: (JSONObject) -> Unit = {}
+        onUsage: (JSONObject) -> Unit = {},
+        onWebSearch: () -> Unit = {}
     ): Boolean {
         val trimmed = data.trim()
         if (trimmed.isEmpty()) return false
@@ -85,21 +86,27 @@ internal class ResponsesSseAccumulator {
 
             "response.output_item.added" -> {
                 val item = event.optJSONObject("item") ?: return false
-                if (item.optString("type") == "function_call") {
-                    val outIdx = event.optInt("output_index", -1)
-                    val key = item.optString("id", "").ifBlank { "out_$outIdx" }
-                    if (outIdx >= 0) keyByOutputIndex[outIdx] = key
-                    val b = callsByKey.getOrPut(key) { CallBuilder() }
-                    val cid = item.optString("call_id", "")
-                    if (cid.isNotBlank()) b.callId = cid
-                    val fnName = item.optString("name", "")
-                    if (fnName.isNotBlank()) b.name = fnName
-                    val initialArgs = item.optString("arguments", "")
-                    if (initialArgs.isNotEmpty() && b.arguments.isEmpty()) {
-                        b.arguments.append(initialArgs)
+                when (item.optString("type")) {
+                    "web_search_call" -> onWebSearch()
+                    "function_call" -> {
+                        val outIdx = event.optInt("output_index", -1)
+                        val key = item.optString("id", "").ifBlank { "out_$outIdx" }
+                        if (outIdx >= 0) keyByOutputIndex[outIdx] = key
+                        val b = callsByKey.getOrPut(key) { CallBuilder() }
+                        val cid = item.optString("call_id", "")
+                        if (cid.isNotBlank()) b.callId = cid
+                        val fnName = item.optString("name", "")
+                        if (fnName.isNotBlank()) b.name = fnName
+                        val initialArgs = item.optString("arguments", "")
+                        if (initialArgs.isNotEmpty() && b.arguments.isEmpty()) {
+                            b.arguments.append(initialArgs)
+                        }
                     }
                 }
             }
+
+            "response.web_search_call.in_progress",
+            "response.web_search_call.searching" -> onWebSearch()
 
             "response.function_call_arguments.delta" -> {
                 val outIdx = event.optInt("output_index", -1)
@@ -228,8 +235,14 @@ internal class ResponsesSseAccumulator {
 internal class OpenAiResponsesRunner(
     private val transport: LlmHttpTransport,
     private val toolRegistry: AuraToolRegistry,
+    private val forceApiKeyAuth: Boolean,
     private val tokenProvider: (forceRefresh: Boolean) -> String
 ) {
+    constructor(
+        transport: LlmHttpTransport,
+        toolRegistry: AuraToolRegistry,
+        tokenProvider: (forceRefresh: Boolean) -> String
+    ) : this(transport, toolRegistry, false, tokenProvider)
     fun fetchModels(endpoint: String, parseModels: (String) -> List<String>): List<String> {
         var attempt = 0
         while (attempt < 2) {
@@ -263,6 +276,15 @@ internal class OpenAiResponsesRunner(
         throw IllegalStateException("ChatGPT 登录令牌校验失败，请重新点击「使用 ChatGPT 登录」。")
     }
 
+    private fun usesApiKey(settings: AiSettings): Boolean =
+        forceApiKeyAuth || settings.provider == ApiProvider.OPENAI
+
+    private fun resolveToken(settings: AiSettings, forceRefresh: Boolean): String =
+        if (usesApiKey(settings)) settings.apiKey else tokenProvider(forceRefresh)
+
+    private fun providerLabel(settings: AiSettings): String =
+        if (usesApiKey(settings)) "OpenAI" else "ChatGPT 订阅"
+
     fun testConnection(settings: AiSettings): String {
         val startedAt = System.currentTimeMillis()
         val body = JSONObject()
@@ -280,7 +302,7 @@ internal class OpenAiResponsesRunner(
         )
         val elapsed = System.currentTimeMillis() - startedAt
         val reply = result.content.ifBlank { "OK" }.take(40)
-        return "ChatGPT 订阅连接成功（${elapsed} ms），模型 ${settings.model} 回复：$reply"
+        return "${providerLabel(settings)}连接成功（${elapsed} ms），模型 ${settings.model} 回复：$reply"
     }
 
     fun runToolLoop(
@@ -296,13 +318,15 @@ internal class OpenAiResponsesRunner(
         onActivity: (ConversationActivity) -> Unit = {},
         onDraft: (String) -> Unit = {}
     ): LoopReply {
-        val tools = convertToolsToResponsesFormat(toolRegistry.buildChatCompletionToolsSchema())
+        val baseTools = convertToolsToResponsesFormat(toolRegistry.buildChatCompletionToolsSchema())
+        var webSearchEnabled = true
         val phase = ToolPhase(transport.diagnostics)
         val allReasoning = StringBuilder()
 
         for (round in 1..ToolPhase.MAX_ROUNDS) {
             transport.checkCancelled(isCancelled)
             onStatus(if (round == 1) "正在思考..." else "正在结合曲库数据整理回复（第 $round 步）...")
+            val tools = if (webSearchEnabled) ProviderWebSearch.appendResponsesWebSearch(baseTools) else baseTools
             val body = JSONObject()
                 .put("model", settings.model)
                 .put("instructions", "$instructions\n\n$TOOL_LOOP_INSTRUCTION")
@@ -314,6 +338,7 @@ internal class OpenAiResponsesRunner(
             applyResponsesReasoningEffort(body, settings.effectiveReasoningEffort)
 
             var roundReasoningStarted = false
+            var roundWebSearchReported = false
             val result = postResponsesStream(
                 settings = settings,
                 body = body,
@@ -329,6 +354,14 @@ internal class OpenAiResponsesRunner(
                     allReasoning.append(piece)
                     onReasoningDelta(piece)
                 },
+                onWebSearch = {
+                    onStatus("正在联网搜索...")
+                    if (!roundWebSearchReported) {
+                        roundWebSearchReported = true
+                        onActivity(ConversationActivity("联网搜索", "web_search_$round", ProviderWebSearch.RESPONSES_WEB_SEARCH_TYPE, ActivityStatus.COMPLETE))
+                    }
+                },
+                onWebSearchDisabled = { webSearchEnabled = false },
                 isCancelled = isCancelled
             )
             transport.checkCancelled(isCancelled)
@@ -372,13 +405,17 @@ internal class OpenAiResponsesRunner(
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit,
         onReasoningDelta: (String) -> Unit = {},
+        onWebSearch: () -> Unit = {},
+        onWebSearchDisabled: () -> Unit = {},
         isCancelled: () -> Boolean
     ): ResponsesStreamResult {
         val endpoint = resolveResponsesEndpoint(settings.effectiveBaseUrl())
+        val allowOAuthRefresh = !usesApiKey(settings)
+        val maxAttempts = if (allowOAuthRefresh) 2 else 1
         var attempt = 0
-        while (attempt < 2) {
+        while (attempt < maxAttempts) {
             transport.checkCancelled(isCancelled)
-            val token = tokenProvider(attempt > 0)
+            val token = resolveToken(settings, attempt > 0)
             val conn = transport.openConnection(
                 url = endpoint,
                 method = "POST",
@@ -391,7 +428,7 @@ internal class OpenAiResponsesRunner(
             try {
                 transport.writeRequestBody(conn, body)
                 val status = transport.responseCode(conn)
-                if (status == 401 && attempt == 0) {
+                if (status == 401 && attempt == 0 && allowOAuthRefresh) {
                     transport.readResponseBody(conn, status)
                     transport.diagnostics?.authRetry()
                     attempt++
@@ -399,6 +436,23 @@ internal class OpenAiResponsesRunner(
                 }
                 if (status !in 200..299) {
                     val errBody = transport.readResponseBody(conn, status)
+                    if (status in 400..422 && ProviderWebSearch.hasResponsesWebSearch(body) &&
+                        ProviderWebSearch.isWebSearchCompatibilityError(status, errBody)) {
+                        onWebSearchDisabled()
+                        val stripped = ProviderWebSearch.stripResponsesWebSearch(body)
+                        transport.diagnostics?.compatibilityRetry()
+                        transport.finishRequest(conn)
+                        return postResponsesStream(
+                            settings = settings,
+                            body = stripped,
+                            onDelta = onDelta,
+                            onReasoning = onReasoning,
+                            onReasoningDelta = onReasoningDelta,
+                            onWebSearch = onWebSearch,
+                            onWebSearchDisabled = onWebSearchDisabled,
+                            isCancelled = isCancelled
+                        )
+                    }
                     if (status in 400..422 && body.has("reasoning") && errBody.contains("reasoning", ignoreCase = true) &&
                         listOf("unsupported", "not support", "unknown", "unrecognized", "extra").any { errBody.contains(it, ignoreCase = true) }) {
                         val stripped = JSONObject(body.toString()).apply { remove("reasoning") }
@@ -410,11 +464,13 @@ internal class OpenAiResponsesRunner(
                             onDelta = onDelta,
                             onReasoning = onReasoning,
                             onReasoningDelta = onReasoningDelta,
+                            onWebSearch = onWebSearch,
+                            onWebSearchDisabled = onWebSearchDisabled,
                             isCancelled = isCancelled
                         )
                     }
                     val errMsg = transport.extractErrorMessage(errBody).ifBlank { "HTTP $status" }
-                    throw IllegalStateException("ChatGPT Responses 请求失败（$status）：$errMsg")
+                    throw IllegalStateException("${providerLabel(settings)} Responses 请求失败（$status）：$errMsg")
                 }
 
                 val accumulator = ResponsesSseAccumulator()
@@ -428,7 +484,7 @@ internal class OpenAiResponsesRunner(
                             val done = accumulator.acceptDataLine(data, { piece ->
                                 transport.receivedText(conn, piece)
                                 onDelta(piece)
-                            }, onReasoning, onReasoningDelta, { usage -> transport.recordUsage(conn, usage, "responses") })
+                            }, onReasoning, onReasoningDelta, { usage -> transport.recordUsage(conn, usage, "responses") }, onWebSearch)
                             if (done) break
                         }
                     }

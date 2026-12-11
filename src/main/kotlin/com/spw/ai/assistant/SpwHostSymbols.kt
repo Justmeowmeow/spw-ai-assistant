@@ -56,7 +56,6 @@ internal object SpwHostSymbols {
     const val SIDEBAR_ROUTE_ITEM_METHOD = "\u037F" // public synthetic SidebarRouteItem 入口
     const val SIDEBAR_ITEMS_CONTENT_CLASS = "androidx.compose.ui.\u09DD\$\u052F"
     const val SETTINGS_ROUTE_CLASS = "com.xuncorp.voxzen.ui.navigation.ScreenRoute\$Settings"
-    const val LAZY_DSL_CLASS = "androidx.compose.foundation.lazy.LazyDslKt"
     const val SIDEBAR_ITEM_LAYOUT_CLASS = "androidx.compose.ui.\u060B"
     const val SIDEBAR_ITEM_STYLE_LOCAL_GETTER = "\u037F"
     const val SIDEBAR_ITEM_STYLE_CLASS = "androidx.compose.ui.\u0579"
@@ -70,26 +69,10 @@ internal object SpwHostSymbols {
     const val DEBUG_CAPTION_BUTTON_CLASS = "androidx.compose.ui.\u0920"
     const val DEBUG_CAPTION_BUTTON_METHOD = "\u037F"
 
-    // 宿主主题、字体与 BasicScreenDefaults 顶部高度/安全边距
+    // 宿主窗口材质与主画布叠加色（SaltTheme / BasicScreenDefaults 已通过 compileOnly SaltUI 直接调用）
     const val APP_CONFIG_CLASS = "com.xuncorp.voxzen.util.AppConfig"
-    const val SALT_THEME_CLASS = "com.moriafly.salt.ui.SaltTheme"
-    const val SALT_THEME_INSTANCE = "INSTANCE"
-    const val SALT_THEME_COLORS_METHOD = "getColors" // (Composer, int)SaltColors
-    const val SALT_COLORS_HIGHLIGHT_METHOD = "getHighlight-0d7_KjU"
-    const val SALT_COLORS_TEXT_METHOD = "getText-0d7_KjU"
-    const val SALT_COLORS_SUB_TEXT_METHOD = "getSubText-0d7_KjU"
-    const val SALT_COLORS_BACKGROUND_METHOD = "getBackground-0d7_KjU"
-    const val SALT_COLORS_SUB_BACKGROUND_METHOD = "getSubBackground-0d7_KjU"
-    const val SALT_COLORS_POPUP_METHOD = "getPopup-0d7_KjU"
-    const val SALT_COLORS_STROKE_METHOD = "getStroke-0d7_KjU"
     const val MAIN_CONTENT_TINT_CLASS = "androidx.compose.ui.\u067A"
     const val MAIN_CONTENT_TINT_METHOD = "\u037F"          // (Composer)J (0x1E3A3A3A dark / 0x64FFFFFF light)
-    const val SALT_THEME_TEXT_STYLES_METHOD = "getTextStyles" // (Composer, int)SaltTextStyles
-    const val SALT_TEXT_STYLE_MAIN_METHOD = "getMain"
-    const val BASIC_SCREEN_DEFAULTS_CLASS = "com.moriafly.salt.ui.screen.BasicScreenDefaults"
-    const val BASIC_SCREEN_DEFAULTS_INSTANCE = "INSTANCE"
-    const val BASIC_SCREEN_TITLE_BAR_HEIGHT_METHOD = "getTitleBarHeight-D9Ej5fM\$io_github_moriafly_ui2"
-    const val BASIC_SCREEN_CONTENT_PADDING_METHOD = "getContentPadding"
 
     // 播放队列桥接（读写队列、替换起播、追加队列、下一首播放）
     const val PISCES_MEDIA_ITEM_CLASS = "com.xuncorp.pisces.PiscesMediaItem"

@@ -22,6 +22,7 @@ public class VerifyHostSymbolsTest {
 
     public static void main(String[] args) throws Exception {
         require(VerifyComposeAbi.isCheckedOwner("org/jetbrains/skia/Image$Companion"), "Artwork decoder must be checked against host Skia");
+        require(VerifyComposeAbi.isCheckedOwner("com/moriafly/salt/ui/SaltTheme"), "SaltUI calls must be checked against host runtime");
         Path parent = args.length == 0 ? Path.of(".tmp/test-data") : Path.of(args[0]);
         Files.createDirectories(parent);
         Path work = Files.createTempDirectory(parent, "symbol-fixture-");

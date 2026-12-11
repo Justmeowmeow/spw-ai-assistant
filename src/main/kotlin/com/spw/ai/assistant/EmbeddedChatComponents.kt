@@ -18,16 +18,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
+import com.moriafly.salt.ui.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,8 +38,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -52,7 +47,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xuncorp.spw.workshop.api.WorkshopApi
@@ -61,197 +55,11 @@ import java.awt.datatransfer.StringSelection
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import kotlinx.coroutines.delay
 
 private val USER_MSG_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 internal val ChatTextMaxWidth = 840.dp
 internal val ChatContentMaxWidth = 1024.dp
 internal val ChatTrackListMaxHeight = 340.dp
-
-@Composable
-internal fun WelcomeEmptyState(
-    palette: SpwPalette,
-    trackCount: Int,
-    hasPermission: Boolean,
-    onSelectPrompt: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    artworkLoader: MusicArtworkLoader? = null,
-    currentTrackProvider: suspend () -> SavedPlaylistTrack? = { null },
-    refreshCurrentTrack: Boolean = false
-) {
-    var currentTrack by remember { mutableStateOf<SavedPlaylistTrack?>(null) }
-    LaunchedEffect(hasPermission, refreshCurrentTrack) {
-        currentTrack = null
-        if (hasPermission && refreshCurrentTrack) {
-            while (true) {
-                currentTrack = currentTrackProvider()
-                delay(2000)
-            }
-        }
-    }
-    val track = currentTrack
-    val artwork = rememberMusicArtwork(listOfNotNull(track), artworkLoader)
-    val quickCards = remember {
-        listOf(
-            Triple("分析听歌品味", "结合听歌记录总结曲风与歌手偏好", "请结合我的曲库和听歌记录，分析我的听歌品味、最常听的风格和歌手特征。"),
-            Triple("聊聊当前播放", "解读正在听的歌或续写当前队列", "帮我看看我现在正在听什么歌？聊聊它的风格和氛围，并顺着当前播放队列推荐几首相近曲目。"),
-            Triple("重温遗忘宝藏", "找出久未重温或播放很少的宝藏歌", "帮我从听歌记录里找出我很久没重温或播放很少的宝藏歌（若有收藏优先参考），整理成一份重温歌单。"),
-            Triple("深夜放松歌单", "精选舒缓有氛围感的曲目开播", "从我的曲库里挑一份适合深夜放松听的歌单，偏舒缓、有氛围感。")
-        )
-    }
-
-    Box(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp, vertical = 24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier.widthIn(max = 600.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            MusicCover(
-                artwork, palette, size = if (track != null) 144.dp else 64.dp,
-                description = track?.let { "《${it.title}》的专辑封面" } ?: "音乐封面占位"
-            )
-
-            Spacer(Modifier.height(14.dp))
-            BasicText(
-                text = track?.title?.ifBlank { "未知标题" } ?: "今天想听点什么？",
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            )
-            Spacer(Modifier.height(6.dp))
-            val subtitle = if (track != null) {
-                listOf(track.artist.ifBlank { "未知歌手" }, track.album).filter { it.isNotBlank() }.joinToString(" · ")
-            } else if (hasPermission && trackCount > 0) {
-                "Aura 已连接本地曲库（$trackCount 首），可直接聊音乐或智能生成临时歌单开播"
-        } else {
-                "Aura 可结合本地曲库与当前播放歌曲，为你分析品味或智能生成临时歌单开播"
-            }
-            BasicText(
-                text = subtitle,
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textSecondary,
-                    fontSize = 13.sp
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(Modifier.height(22.dp))
-
-            val suggestions = if (track != null) {
-                listOf(
-                    Triple("聊聊这首", "从正在听的音乐开始聊", "我正在听《${track.title}》（${track.artist}）。帮我看看这首歌，聊聊它的风格和氛围。"),
-                    Triple("接着听", "围绕这首歌续一份歌单", "以《${track.title}》（${track.artist}）为起点，从我的曲库推荐风格相近的歌曲，整理成一份可以直接播放的歌单。")
-                )
-            } else quickCards
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                suggestions.chunked(2).forEach { rowCards ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        rowCards.forEach { (title, desc, prompt) ->
-                            PromptSuggestionCard(
-                                title = title,
-                                subtitle = desc,
-                                palette = palette,
-                                onClick = { onSelectPrompt(prompt) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PromptSuggestionCard(
-    title: String,
-    subtitle: String,
-    palette: SpwPalette,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val hovered by interactionSource.collectIsHoveredAsState()
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (hovered) palette.hoverBg else palette.subtleBg)
-            .border(
-                width = 1.dp,
-                color = if (hovered) palette.accentBorder else palette.borderSubtle,
-                shape = RoundedCornerShape(12.dp)
-            )
-            .hoverable(interactionSource = interactionSource)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SparkleIcon(color = palette.accent, size = 13.dp)
-            BasicText(
-                text = title,
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        BasicText(
-            text = subtitle,
-            style = TextStyle(
-                fontFamily = palette.fontFamily,
-                color = palette.textSecondary,
-                fontSize = 12.sp,
-                lineHeight = 17.sp
-            ),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-internal fun ThinkingIndicatorRow(
-    statusText: String,
-    palette: SpwPalette
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        AiMusicIcon(size = 18.dp)
-        BasicText(
-            text = statusText.ifBlank { "Aura 正在思考..." },
-            style = TextStyle(
-                fontFamily = palette.fontFamily,
-                color = palette.textSecondary,
-                fontSize = 13.sp
-            )
-        )
-    }
-}
 
 @Composable
 internal fun ChatBubble(
@@ -274,7 +82,8 @@ internal fun ChatBubble(
     onConfirmPendingAction: (Long, String) -> Unit = { _, _ -> },
     onCancelPendingAction: (Long, String) -> Unit = { _, _ -> },
     onReviseMetadataAction: ((Long, String, List<MetadataEdit>, (String?) -> Unit) -> Unit)? = null,
-    artworkLoader: MusicArtworkLoader? = null
+    artworkLoader: MusicArtworkLoader? = null,
+    coverPreviewLoader: (PendingHostAction) -> String = { it.coverPreview }
 ) {
     if (msg.role == "user") {
         var editing by remember(msg.id) { mutableStateOf(false) }
@@ -395,14 +204,12 @@ internal fun ChatBubble(
                         .padding(horizontal = 15.dp, vertical = 10.dp)
                 ) {
                     ChatSelectionContainer(palette, onQuote) {
-                        BasicText(
+                        Text(
                             text = msg.content,
-                            style = TextStyle(
-                                fontFamily = palette.fontFamily,
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 22.sp
-                            )
+                            color = palette.textPrimary,
+                            fontSize = 14.sp,
+                            lineHeight = 22.sp,
+                            fontFamily = palette.fontFamily
                         )
                     }
                 }
@@ -418,13 +225,11 @@ internal fun ChatBubble(
                     QuoteSourceMarkers(quoteNumbers, palette)
                     if (showActions) {
                         if (timeText.isNotEmpty()) {
-                            BasicText(
+                            Text(
                                 text = timeText,
-                                style = TextStyle(
-                                    fontFamily = palette.fontFamily,
-                                    color = palette.textMuted,
-                                    fontSize = 11.5.sp
-                                ),
+                                color = palette.textMuted,
+                                fontSize = 11.5.sp,
+                                fontFamily = palette.fontFamily,
                                 modifier = Modifier.padding(end = 2.dp)
                             )
                         }
@@ -525,14 +330,12 @@ internal fun ChatBubble(
                         .background(if (isError) palette.error else palette.warn)
                 )
             }
-            BasicText(
+            Text(
                 text = displaySender,
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = if (isError) palette.error else palette.textPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                color = if (isError) palette.error else palette.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = palette.fontFamily
             )
             QuoteSourceMarkers(quoteNumbers, palette)
         }
@@ -556,15 +359,13 @@ internal fun ChatBubble(
                 ChatSelectionContainer(palette, onQuote) { MarkdownContent(raw = msg.content, palette = palette) }
             } else {
                 ChatSelectionContainer(palette, onQuote) {
-                    BasicText(
+                    Text(
                         text = AnnotatedString(msg.content),
                         modifier = Modifier.fillMaxWidth(),
-                        style = TextStyle(
-                            fontFamily = palette.fontFamily,
-                            color = palette.textPrimary,
-                            fontSize = 14.sp,
-                            lineHeight = 23.sp
-                        )
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 23.sp,
+                        fontFamily = palette.fontFamily
                     )
                 }
             }
@@ -597,6 +398,7 @@ internal fun ChatBubble(
                         palette = palette,
                         onConfirm = { onConfirmPendingAction(msg.id, pending.id) },
                         onCancel = { onCancelPendingAction(msg.id, pending.id) },
+                        coverPreviewLoader = coverPreviewLoader,
                         onReviseMetadata = onReviseMetadataAction?.let { revise ->
                             { edits, complete -> revise(msg.id, pending.id, edits, complete) }
                         }
@@ -688,218 +490,6 @@ internal fun ChatBubble(
 }
 
 @Composable
-internal fun PendingHostActionCard(
-    action: PendingHostAction,
-    palette: SpwPalette,
-    onConfirm: () -> Unit,
-    onCancel: () -> Unit,
-    onReviseMetadata: ((List<MetadataEdit>, (String?) -> Unit) -> Unit)? = null
-) {
-    val metadata = action.toolName == "edit_track_metadata" || action.metadataPreview.isNotEmpty()
-    val reviewed = action.reviewDetails.isNotBlank() || action.coverPreview.isNotBlank()
-    val collapsible = metadata || reviewed
-    var expanded by remember(action.id) { mutableStateOf(false) }
-    var showPaths by remember(action.id) { mutableStateOf(false) }
-    var editingMetadata by remember(action.id) { mutableStateOf(false) }
-    val headerInteraction = remember(action.id) { MutableInteractionSource() }
-    val borderColor = when (action.status) {
-        PendingHostActionStatus.PENDING -> palette.warn.copy(alpha = 0.45f)
-        PendingHostActionStatus.EXECUTING -> palette.accentBorder
-        PendingHostActionStatus.EXPIRED, PendingHostActionStatus.UNKNOWN -> palette.warn.copy(alpha = 0.45f)
-        PendingHostActionStatus.EXECUTED -> palette.success.copy(alpha = 0.4f)
-        PendingHostActionStatus.FAILED -> palette.error.copy(alpha = 0.45f)
-        PendingHostActionStatus.CANCELLED -> palette.border
-    }
-    val bgColor = when (action.status) {
-        PendingHostActionStatus.PENDING -> palette.warn.copy(alpha = if (palette.isDark) 0.10f else 0.08f)
-        PendingHostActionStatus.EXECUTING -> palette.accentSoft
-        PendingHostActionStatus.EXPIRED, PendingHostActionStatus.UNKNOWN -> palette.subtleBg
-        PendingHostActionStatus.EXECUTED -> palette.success.copy(alpha = if (palette.isDark) 0.09f else 0.07f)
-        PendingHostActionStatus.FAILED -> palette.errorSoft
-        PendingHostActionStatus.CANCELLED -> palette.subtleBg
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().then(if (collapsible && !editingMetadata)
-                Modifier.clickable(interactionSource = headerInteraction, indication = null) { expanded = !expanded } else Modifier),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BasicText(
-                text = action.title,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            )
-            val badgeText = when (action.status) {
-                PendingHostActionStatus.PENDING -> "待确认"
-                PendingHostActionStatus.EXECUTING -> "执行中"
-                PendingHostActionStatus.EXPIRED -> "已失效"
-                PendingHostActionStatus.UNKNOWN -> "结果待核实"
-                PendingHostActionStatus.EXECUTED -> "已执行"
-                PendingHostActionStatus.CANCELLED -> "已取消"
-                PendingHostActionStatus.FAILED -> "执行失败"
-            }
-            val badgeColor = when (action.status) {
-                PendingHostActionStatus.PENDING -> palette.warn
-                PendingHostActionStatus.EXECUTING -> palette.accentText
-                PendingHostActionStatus.EXPIRED, PendingHostActionStatus.UNKNOWN -> palette.warn
-                PendingHostActionStatus.EXECUTED -> palette.success
-                PendingHostActionStatus.CANCELLED -> palette.textMuted
-                PendingHostActionStatus.FAILED -> palette.error
-            }
-            BasicText(
-                text = badgeText,
-                style = TextStyle(
-                    fontFamily = palette.fontFamily,
-                    color = badgeColor,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            )
-            if (collapsible) Box(Modifier.padding(start = 8.dp)) {
-                ChevronIcon(expanded = expanded, color = palette.textMuted)
-            }
-        }
-
-        if (!metadata) BasicText(
-            text = if (reviewed) action.summary.lineSequence().first().take(180) +
-                if (action.resultMessage.isNotBlank()) "\n展开查看结果与原操作范围。" else ""
-                else action.resultMessage.ifBlank { action.summary },
-            style = TextStyle(
-                fontFamily = palette.fontFamily,
-                color = palette.textSecondary,
-                fontSize = 12.sp,
-                lineHeight = 18.sp
-            )
-        )
-
-        if (reviewed) AnimatedVisibility(visibleState = auraVisibilityState(expanded),
-            enter = fadeIn(auraTween(140)) + expandVertically(auraTween(160)),
-            exit = shrinkVertically(auraTween(130)) + fadeOut(auraTween(110))) {
-            Column(Modifier.fillMaxWidth().heightIn(max = ChatTrackListMaxHeight).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ChatSelectionContainer(palette) { BasicText(action.summary, style = TextStyle(fontFamily = palette.fontFamily,
-                    color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)) }
-                if (action.coverPreview.isNotBlank()) {
-                    val artwork = remember(action.coverPreview) { runCatching {
-                        org.jetbrains.skia.Image.makeFromEncoded(java.util.Base64.getDecoder().decode(action.coverPreview)).toComposeImageBitmap()
-                    }.getOrNull() }
-                    artwork?.let { androidx.compose.foundation.Image(it, "封面预览", Modifier.size(192.dp), contentScale = ContentScale.Fit) }
-                }
-                ChatSelectionContainer(palette) { BasicText(action.reviewDetails, style = TextStyle(fontFamily = palette.fontFamily,
-                    color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)) }
-                if (action.resultMessage.isNotBlank()) ChatSelectionContainer(palette) { BasicText(action.resultMessage,
-                    style = TextStyle(fontFamily = palette.fontFamily, color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)) }
-            }
-        }
-
-        if (metadata) {
-            val fields = action.metadataPreview.flatMap { it.changes }.map { it.field.label }.distinct()
-            val result = action.metadataResult
-            val summary = result?.tracks?.groupingBy { it.status }?.eachCount()?.let { counts ->
-                MetadataWriteStatus.entries.mapNotNull { status -> counts[status]?.let { "${status.label} $it 首" } }.joinToString(" · ")
-            } ?: if (fields.isEmpty()) "展开查看修改详情" else "修改${fields.joinToString("、")}；其他标签与封面保留。"
-            BasicText(summary,
-                style = TextStyle(fontFamily = palette.fontFamily, color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp))
-            if (result?.refreshMessage?.isNotBlank() == true) BasicText("曲库刷新未完成，展开查看详情。",
-                style = TextStyle(fontFamily = palette.fontFamily, color = palette.warn, fontSize = 12.sp))
-            AnimatedVisibility(visibleState = auraVisibilityState(expanded && !editingMetadata),
-                enter = fadeIn(auraTween(140)) + expandVertically(auraTween(160)),
-                exit = shrinkVertically(auraTween(130)) + fadeOut(auraTween(110))) {
-                Column(Modifier.fillMaxWidth().heightIn(max = ChatTrackListMaxHeight).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (action.metadataPreview.isEmpty()) {
-                        ChatSelectionContainer(palette) { BasicText(action.summary, style = TextStyle(fontFamily = palette.fontFamily,
-                            color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)) }
-                    } else {
-                        GhostButton(if (showPaths) "隐藏文件路径" else "显示文件路径", palette, onClick = { showPaths = !showPaths })
-                        ChatSelectionContainer(palette) {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                action.metadataPreview.forEach { track ->
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        BasicText("《${track.title}》${track.artist.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}",
-                                            style = TextStyle(fontFamily = palette.fontFamily, color = palette.textPrimary,
-                                                fontSize = 12.sp, fontWeight = FontWeight.Medium))
-                                        track.changes.forEach { change ->
-                                            BasicText("${change.field.label}：${metadataDisplayValue(change.before)} → ${change.after.ifEmpty { "清空" }}",
-                                                style = TextStyle(fontFamily = palette.fontFamily, color = palette.textSecondary,
-                                                    fontSize = 12.sp, lineHeight = 18.sp))
-                                        }
-                                        result?.tracks?.firstOrNull { it.index == track.index }?.let { outcome ->
-                                            val color = when (outcome.status) {
-                                                MetadataWriteStatus.VERIFIED -> palette.success
-                                                MetadataWriteStatus.FAILED -> palette.error
-                                                MetadataWriteStatus.UNKNOWN -> palette.warn
-                                                MetadataWriteStatus.NOT_EXECUTED -> palette.textMuted
-                                            }
-                                            BasicText(if (outcome.status == MetadataWriteStatus.VERIFIED) outcome.status.label
-                                                else "${outcome.status.label} · ${outcome.message}",
-                                                style = TextStyle(fontFamily = palette.fontFamily, color = color,
-                                                    fontSize = 11.sp, lineHeight = 17.sp))
-                                        }
-                                        if (showPaths) BasicText(track.path, style = TextStyle(fontFamily = palette.fontFamily,
-                                            color = palette.textMuted, fontSize = 11.sp, lineHeight = 16.sp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    val resultDetail = result?.refreshMessage ?: action.resultMessage
-                        .takeUnless { action.status == PendingHostActionStatus.EXECUTED }.orEmpty()
-                    if (resultDetail.isNotBlank()) ChatSelectionContainer(palette) {
-                        BasicText(resultDetail, style = TextStyle(fontFamily = palette.fontFamily,
-                            color = palette.textSecondary, fontSize = 12.sp, lineHeight = 18.sp))
-                    }
-                }
-            }
-            if (action.status == PendingHostActionStatus.PENDING) BasicText(
-                if (action.toolName == "timer") "确认后开始计时，到期写入音频文件；批量操作不支持跨文件撤销。"
-                else "确认后直接写入音频文件；批量操作不支持跨文件撤销。",
-                style = TextStyle(fontFamily = palette.fontFamily, color = palette.textMuted, fontSize = 11.sp, lineHeight = 16.sp))
-        }
-
-        if (action.status == PendingHostActionStatus.PENDING && editingMetadata && onReviseMetadata != null) {
-            MetadataPreviewEditor(action.metadataPreview, palette, onReviseMetadata, onCancel = { editingMetadata = false })
-        }
-        if (action.status == PendingHostActionStatus.PENDING && !editingMetadata) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SoftTagButton(
-                    fontFamily = palette.fontFamily,
-                    text = "确认执行",
-                    bg = palette.error,
-                    fg = Color.White,
-                    borderColor = null,
-                    onClick = onConfirm
-                )
-                GhostButton("取消", palette, onClick = onCancel)
-                if (action.metadataPreview.isNotEmpty() && onReviseMetadata != null)
-                    GhostButton("修改预览", palette, onClick = {
-                        expanded = false
-                        editingMetadata = true
-                    })
-            }
-        }
-    }
-}
-
-@Composable
 internal fun ReasoningCollapsibleBlock(
     messageId: Long,
     reasoning: String,
@@ -929,8 +519,8 @@ internal fun ReasoningCollapsibleBlock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            BasicText(title, style = TextStyle(fontFamily = palette.fontFamily,
-                color = if (headerHovered) palette.textPrimary else palette.textMuted, fontSize = 12.sp))
+            Text(title, color = if (headerHovered) palette.textPrimary else palette.textMuted,
+                fontSize = 12.sp, fontFamily = palette.fontFamily)
             Box(Modifier.rotate(if (expanded) 0f else -90f)) {
                 ChevronIcon(expanded = false, color = if (headerHovered) palette.textPrimary else palette.textMuted)
             }
@@ -979,8 +569,7 @@ private fun ConversationActivityRow(activity: ConversationActivity, palette: Spw
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         QueueListIcon(color = palette.textMuted, size = 14.dp)
-        BasicText("${activity.text} · $status", style = TextStyle(fontFamily = palette.fontFamily,
-            color = color, fontSize = 12.sp, lineHeight = 18.sp))
+        Text("${activity.text} · $status", color = color, fontSize = 12.sp, lineHeight = 18.sp, fontFamily = palette.fontFamily)
     }
 }
 

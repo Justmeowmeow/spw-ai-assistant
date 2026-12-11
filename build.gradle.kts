@@ -10,7 +10,7 @@ plugins {
     alias(libs.plugins.spw.workshop)
 }
 
-val pluginVersion = "1.4.2"
+val pluginVersion = "1.4.3"
 
 group = "com.spw.ai.assistant"
 version = pluginVersion
@@ -89,10 +89,11 @@ dependencies {
     compileOnly(libs.spw.workshop.api)
     kapt(libs.spw.workshop.api)
 
-    // 复用 SPW 宿主的 Compose 运行时，不打进插件 lib/
+    // 复用 SPW 宿主的 Compose 与 SaltUI 运行时，不打进插件 lib/
     compileOnly(libs.compose.runtime)
     compileOnly(libs.compose.foundation)
     compileOnly(libs.compose.ui)
+    compileOnly(libs.salt.ui)
 
     implementation(libs.org.json)
 
@@ -101,6 +102,7 @@ dependencies {
     testImplementation(libs.compose.runtime)
     testImplementation(libs.compose.foundation)
     testImplementation(libs.compose.ui)
+    testImplementation(libs.salt.ui)
 }
 
 val testHostSymbolVerifier = tasks.register<JavaExec>("testHostSymbolVerifier") {

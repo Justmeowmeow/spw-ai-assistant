@@ -57,7 +57,7 @@ class OpenAiClient private constructor(
         val diagnostics = RequestDiagnostics()
         val protocol = when {
             request.settings.isAnthropic() -> "anthropic"
-            request.settings.isChatGptSubscription() -> "responses"
+            request.settings.usesOpenAiResponses() -> "responses"
             else -> "chat_completions"
         }
         var outcome = "failed"
@@ -134,7 +134,10 @@ class OpenAiClient private constructor(
         if (settings.isAnthropic()) {
             return anthropicRunner.testConnection(settings)
         }
-        if (settings.isChatGptSubscription()) {
+        if (settings.usesOpenAiResponses()) {
+            if (!settings.isChatGptSubscription() && settings.requiresApiKey() && settings.apiKey.isBlank()) {
+                throw IllegalStateException("请先填写 API Key 再测试连接（本地 Ollama 可留空）。")
+            }
             return responsesRunner.testConnection(settings)
         }
         if (settings.requiresApiKey() && settings.apiKey.isBlank()) {
@@ -213,7 +216,7 @@ class OpenAiClient private constructor(
             )
         }
 
-        if (settings.isChatGptSubscription()) {
+        if (settings.usesOpenAiResponses()) {
             val inputItems = history.toMutableList()
             inputItems.add(userObj)
 
@@ -309,7 +312,8 @@ class OpenAiClient private constructor(
         onActivity: (ConversationActivity) -> Unit = {},
         onDraft: (String) -> Unit = {}
     ): LoopReply {
-        val tools = toolRegistry.buildChatCompletionToolsSchema()
+        val baseTools = toolRegistry.buildChatCompletionToolsSchema()
+        var webSearchEnabled = ProviderWebSearch.supportsChatCompletionWebSearch(settings.provider)
         val phase = ToolPhase(transport.diagnostics)
         val allReasoning = StringBuilder()
 
@@ -322,12 +326,15 @@ class OpenAiClient private constructor(
             val body = JSONObject()
                 .put("model", settings.model)
                 .put("messages", toolPhaseMessages())
-                .put("tools", tools)
+                .put("tools", JSONArray(baseTools.toString()))
                 .put("tool_choice", "auto")
                 .put("stream", true)
             if (settings.providerId in setOf(ApiProvider.OPENAI.id, ApiProvider.DEEPSEEK.id))
                 body.put("stream_options", JSONObject().put("include_usage", true))
             applyChatCompletionReasoningEffort(body, settings.effectiveReasoningEffort)
+            if (webSearchEnabled) {
+                ProviderWebSearch.applyChatCompletionWebSearch(body, settings.provider)
+            }
 
             var roundReasoningStarted = false
             val result = postChatCompletionStream(
@@ -346,6 +353,7 @@ class OpenAiClient private constructor(
                         allReasoning.append(piece)
                         onReasoningDelta(piece)
                     },
+                    onWebSearchDisabled = { webSearchEnabled = false },
                     isCancelled = isCancelled
                 )
             transport.checkCancelled(isCancelled)
@@ -374,6 +382,21 @@ class OpenAiClient private constructor(
                 val func = tc.getJSONObject("function")
                 val funcName = func.getString("name")
                 val rawArgs = func.opt("arguments") as? String ?: ""
+
+                // Moonshot 内置 $web_search 协议：由客户端原样回传参数，服务端下一轮自动执行搜索。
+                if (settings.provider == ApiProvider.MOONSHOT && funcName == ProviderWebSearch.MOONSHOT_WEB_SEARCH_NAME) {
+                    onStatus("正在联网搜索...")
+                    onActivity(ConversationActivity("联网搜索", callId, funcName, ActivityStatus.COMPLETE))
+                    workingMessages.add(
+                        JSONObject()
+                            .put("role", "tool")
+                            .put("tool_call_id", callId)
+                            .put("name", funcName)
+                            .put("content", rawArgs.ifBlank { "{}" })
+                    )
+                    continue
+                }
+
                 val args = parseToolArguments(rawArgs)
 
                 val toolResult = phase.executeTool(
@@ -482,6 +505,7 @@ class OpenAiClient private constructor(
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit,
         onReasoningDelta: (String) -> Unit = {},
+        onWebSearchDisabled: () -> Unit = {},
         isCancelled: () -> Boolean
     ): StreamCompletionResult {
         val text = ChatCompletionText { piece -> onDelta(piece) }
@@ -501,6 +525,24 @@ class OpenAiClient private constructor(
 
             if (status !in 200..299) {
                 val errBody = transport.readResponseBody(conn, status)
+                // 若当前模型/网关拒绝内置联网搜索字段，先剥离联网参数并重试一次，避免误触发无工具兼容模式
+                if (status in 400..422 && ProviderWebSearch.hasChatCompletionWebSearch(body) &&
+                    ProviderWebSearch.isWebSearchCompatibilityError(status, errBody)) {
+                    onWebSearchDisabled()
+                    val stripped = ProviderWebSearch.stripChatCompletionWebSearch(body)
+                    transport.diagnostics?.compatibilityRetry()
+                    transport.finishRequest(conn)
+                    return postChatCompletionStream(
+                        settings = settings,
+                        body = stripped,
+                        allowToolFallback = allowToolFallback,
+                        onDelta = onDelta,
+                        onReasoning = onReasoning,
+                        onReasoningDelta = onReasoningDelta,
+                        onWebSearchDisabled = onWebSearchDisabled,
+                        isCancelled = isCancelled
+                    )
+                }
                 // 若当前厂商或模型不接受 reasoning_effort 参数，自动去掉该字段重试一次，避免中断对话
                 if (status in 400..422 && body.has("reasoning_effort")) {
                     val lowerErr = errBody.lowercase()
@@ -517,6 +559,7 @@ class OpenAiClient private constructor(
                             onDelta = onDelta,
                             onReasoning = onReasoning,
                             onReasoningDelta = onReasoningDelta,
+                            onWebSearchDisabled = onWebSearchDisabled,
                             isCancelled = isCancelled
                         )
                     }
