@@ -187,7 +187,8 @@ class ChatGptAuthService(
             val updated = mergeTokenResponse(
                 base = current,
                 fallbackClientId = effectiveClientId,
-                tokenJson = tokenJson
+                tokenJson = tokenJson,
+                callbackScope = payload.scope
             )
             return synchronized(this) {
                 checkCurrentAttempt()
@@ -272,19 +273,15 @@ class ChatGptAuthService(
                         writeHttpResponse(client, 400, "Bad Request", buildBrowserHtml(false, "授权参数缺失", "未收到授权码，请重试。"))
                         throw IllegalStateException("授权回调缺少 code 参数")
                     }
-                    grantedScope.isNotBlank() && !hasDirectPlanUsageScope(grantedScope) -> {
-                        val msg = "当前 ChatGPT 账号未获得订阅额度权限（需要 ChatGPT Plus / Pro 订阅，或在授权页勾选允许使用订阅额度）。"
-                        writeHttpResponse(client, 400, "Bad Request", buildBrowserHtml(false, "未获得订阅额度权限", msg))
-                        throw IllegalStateException(msg)
-                    }
                     else -> {
+                        // 回调中的 scope 仅作参考（OpenAI 回调示例以 '+' 分隔），以令牌兑换响应的已授予 scope 为最终判定依据。
                         writeHttpResponse(
                             client,
                             200,
                             "OK",
-                            buildBrowserHtml(true, "Aura 授权成功", "已成功连接你的 ChatGPT 账号，可以关闭此页面并返回 Salt Player。")
+                            buildBrowserHtml(true, "已收到授权回调", "正在 Salt Player 中完成令牌验证，可以关闭此页面并返回。")
                         )
-                        return CallbackPayload(code = code, clientId = issuedClientId)
+                        return CallbackPayload(code = code, clientId = issuedClientId, scope = grantedScope)
                     }
                 }
             }
@@ -438,14 +435,16 @@ class ChatGptAuthService(
     internal fun mergeTokenResponse(
         base: ChatGptAuthState,
         fallbackClientId: String,
-        tokenJson: JSONObject
+        tokenJson: JSONObject,
+        callbackScope: String = ""
     ): ChatGptAuthState {
         val accessToken = tokenJson.optString("access_token", "").trim()
         if (accessToken.isBlank()) {
             throw IllegalStateException("OpenAI 认证服务器未返回 access_token")
         }
         val returnedScope = tokenJson.optString("scope", "").trim()
-        if (returnedScope.isNotBlank() && !hasDirectPlanUsageScope(returnedScope)) {
+        val effectiveScope = returnedScope.ifBlank { callbackScope.trim() }
+        if (effectiveScope.isNotBlank() && !hasDirectPlanUsageScope(effectiveScope)) {
             throw IllegalStateException("当前 ChatGPT 账号未获得订阅额度权限（需要 ChatGPT Plus / Pro 订阅，或在授权页勾选允许使用订阅额度）。")
         }
         val refreshToken = tokenJson.optString("refresh_token", "").trim().ifBlank { base.refreshToken }
@@ -586,7 +585,7 @@ class ChatGptAuthService(
         """.trimIndent()
     }
 
-    internal data class CallbackPayload(val code: String, val clientId: String)
+    internal data class CallbackPayload(val code: String, val clientId: String, val scope: String = "")
 
     companion object {
         const val SCHEMA_VERSION = 1
@@ -651,7 +650,7 @@ class ChatGptAuthService(
                 .ifBlank { query["client_id"].orEmpty().trim() }
 
         internal fun hasDirectPlanUsageScope(scope: String): Boolean =
-            scope.split(Regex("\\s+")).any { it == "chatgpt.tokens.use.direct" }
+            scope.split(Regex("[\\s+]+")).any { it == "chatgpt.tokens.use.direct" }
 
         private fun extractOAuthError(raw: String): String {
             return runCatching {

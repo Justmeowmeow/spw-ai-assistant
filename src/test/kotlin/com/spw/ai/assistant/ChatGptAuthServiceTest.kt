@@ -1,11 +1,17 @@
 package com.spw.ai.assistant
 
 import org.json.JSONObject
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -197,6 +203,86 @@ class ChatGptAuthServiceTest {
         assertFalse(AiAssistantPlugin.isRemoteNewer("v1.2.1", "1.2.1"))
         assertFalse(AiAssistantPlugin.isRemoteNewer("v1.2.0-beta.1", "1.2.1"))
         assertTrue(ChatGptAuthService.hasDirectPlanUsageScope("openid profile email chatgpt.tokens.use.direct"))
+        assertTrue(ChatGptAuthService.hasDirectPlanUsageScope("openid+chatgpt.tokens.use.direct"))
+        assertTrue(ChatGptAuthService.hasDirectPlanUsageScope("openid+profile+email+offline_access+chatgpt.tokens.use.direct"))
         assertFalse(ChatGptAuthService.hasDirectPlanUsageScope("openid profile email offline_access"))
+        assertFalse(ChatGptAuthService.hasDirectPlanUsageScope("openid+profile+email+offline_access"))
+        assertFalse(ChatGptAuthService.hasDirectPlanUsageScope("openid+chatgpt.tokens.use.direct.extra"))
+    }
+
+    @Test
+    fun `loopback callback accepts plus-separated scopes preserves literal plus in code and defers final scope check to token response`() {
+        val dir = TestWorkspace.directory("aura-siwc-plus-scope-")
+        try {
+            val service = ChatGptAuthService(dir)
+            val base = service.loadState()
+
+            fun invokeCallback(query: String): Pair<String, ChatGptAuthService.CallbackPayload> {
+                ServerSocket(0, 10, InetAddress.getLoopbackAddress()).use { server ->
+                    val future = CompletableFuture.supplyAsync { service.awaitLoopbackCallback(server, "st_ok", 5000) }
+                    val rawResponse = Socket("127.0.0.1", server.localPort).use { socket ->
+                        socket.soTimeout = 3000
+                        socket.getOutputStream().apply {
+                            write("GET /callback?$query HTTP/1.1\r\nHost: localhost\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                            flush()
+                        }
+                        socket.getInputStream().readAllBytes().toString(StandardCharsets.UTF_8)
+                    }
+                    return rawResponse to future.get(5, TimeUnit.SECONDS)
+                }
+            }
+
+            // Issue #2: 回调中以 '+' 分隔的 scope 不能误判权限缺失，同时保留 code 中的字面 '+'
+            val (plusResp, plusPayload) = invokeCallback(
+                "state=st_ok&code=auth+code+1&issued_client_id=oaiapp_1&scope=openid+chatgpt.tokens.use.direct"
+            )
+            assertTrue(plusResp.contains("200 OK"))
+            assertEquals("auth+code+1", plusPayload.code)
+            assertEquals("oaiapp_1", plusPayload.clientId)
+            assertEquals("openid+chatgpt.tokens.use.direct", plusPayload.scope)
+
+            // %20 分隔的 scope 同样通过
+            val (pctResp, pctPayload) = invokeCallback(
+                "state=st_ok&code=auth+code+2&issued_client_id=oaiapp_2&scope=openid%20chatgpt.tokens.use.direct"
+            )
+            assertTrue(pctResp.contains("200 OK"))
+            assertEquals("auth+code+2", pctPayload.code)
+            assertEquals("openid chatgpt.tokens.use.direct", pctPayload.scope)
+
+            // 回调未带订阅权限时继续放行到令牌兑换，以令牌响应中的已授予 scope 为权威判定
+            val (partialResp, partialPayload) = invokeCallback(
+                "state=st_ok&code=auth+code+3&issued_client_id=oaiapp_3&scope=openid+profile"
+            )
+            assertTrue(partialResp.contains("200 OK"))
+            assertEquals("openid+profile", partialPayload.scope)
+
+            val grantedToken = JSONObject()
+                .put("access_token", "at_granted")
+                .put("refresh_token", "rt_granted")
+                .put("scope", "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct")
+                .put("expires_in", 3600)
+            val mergedGranted = service.mergeTokenResponse(base, "oaiapp_3", grantedToken, callbackScope = partialPayload.scope)
+            assertEquals("at_granted", mergedGranted.accessToken)
+
+            // 令牌响应缺失 chatgpt.tokens.use.direct 时拒绝登录
+            val deniedToken = JSONObject()
+                .put("access_token", "at_denied")
+                .put("scope", "openid profile email offline_access")
+                .put("expires_in", 3600)
+            assertFailsWith<IllegalStateException> {
+                service.mergeTokenResponse(base, "oaiapp_3", deniedToken, callbackScope = plusPayload.scope)
+            }
+
+            // 令牌响应未返回 scope 字段时，回退检查回调 scope（支持 '+' 分隔）
+            val noScopeToken = JSONObject()
+                .put("access_token", "at_fallback")
+                .put("expires_in", 3600)
+            assertEquals("at_fallback", service.mergeTokenResponse(base, "oaiapp_1", noScopeToken, callbackScope = plusPayload.scope).accessToken)
+            assertFailsWith<IllegalStateException> {
+                service.mergeTokenResponse(base, "oaiapp_3", noScopeToken, callbackScope = partialPayload.scope)
+            }
+        } finally {
+            TestWorkspace.retain(dir)
+        }
     }
 }
