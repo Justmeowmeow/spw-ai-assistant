@@ -52,6 +52,7 @@ class AiAssistantPlugin(
 ) : SpwPlugin(pluginContext) {
     private var configManager: ConfigManager? = null
     private var configListener: Consumer<ConfigHelper>? = null
+    private var desktopPetManager: DesktopPetWindowManager? = null
 
     @Synchronized
     override fun start() {
@@ -108,10 +109,41 @@ class AiAssistantPlugin(
         hooks.install()
         embeddedHooks = hooks
 
+        val petManager = DesktopPetWindowManager(
+            controller = controller,
+            playbackReader = {
+                val item = runCatching { WorkshopApi.playback.getCurrentMediaItem() }.getOrNull()
+                val playing = runCatching { WorkshopApi.playback.isPlaying() }.getOrDefault(false)
+                val speed = runCatching { SpwPlaybackQueueBridge.readPlaybackSpeed() }.getOrNull() ?: 1.0f
+                DesktopPetPlaybackState(
+                    isPlaying = playing,
+                    trackTitle = item?.title.orEmpty(),
+                    trackArtist = item?.artist.orEmpty(),
+                    trackGenre = item?.genre.orEmpty(),
+                    playbackSpeed = speed,
+                    trackId = item?.id.orEmpty()
+                )
+            },
+            playbackActionHandler = { action ->
+                tools.hostActions.controlPlayback(action, null, null, null, null)
+            },
+            onHideRequested = {
+                optionalHostCall("显示桌宠隐藏提示失败") {
+                    WorkshopApi.ui.toast("已暂时隐藏 Aura 桌宠，可在插件设置中重新开启", WorkshopApi.Ui.ToastType.Success)
+                }
+            }
+        )
+        desktopPetManager = petManager
+
         optionalHostCall("注册宿主设置监听失败，设置变更可能需要重新打开页面") {
             val mgr = WorkshopApi.manager.createConfigManager()
+            val initialPrefs = PluginConfig.readHostPreferences(mgr.getConfig())
+            controller.updateHostPreferences(initialPrefs)
+            petManager.setVisible(initialPrefs.showDesktopPet)
             val listener = Consumer<ConfigHelper> { config ->
-                controller.updateHostPreferences(PluginConfig.readHostPreferences(config))
+                val updated = PluginConfig.readHostPreferences(config)
+                controller.updateHostPreferences(updated)
+                petManager.setVisible(updated.showDesktopPet)
             }
             configListener = listener
             configManager = mgr
@@ -139,16 +171,19 @@ class AiAssistantPlugin(
         AuraLog.info("Aura 正在停止")
         val listener = configListener
         val manager = configManager
+        val pet = desktopPetManager
         val bridge = localBridgeServer
         val hooks = embeddedHooks
         val controller = embeddedController
         configListener = null
         configManager = null
+        desktopPetManager = null
         localBridgeServer = null
         embeddedHooks = null
         embeddedController = null
         releasePluginResources(
             "解除宿主设置监听失败" to { listener?.let { manager?.removeConfigChangeListener(it) } },
+            "关闭桌宠窗口失败" to { pet?.close() },
             "关闭本地接口失败" to { bridge?.close() },
             "解除界面 Hook 失败" to { hooks?.uninstall() },
             "释放控制器失败" to { controller?.dispose() },

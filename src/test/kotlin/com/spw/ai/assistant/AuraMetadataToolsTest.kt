@@ -311,6 +311,86 @@ class AuraMetadataToolsTest {
         f.registry.close()
     }
 
+    @Test
+    fun `nebula field extraction prefers DATE and splits combined track and disc numbers`() {
+        val extracted = SpwMetadataBridge.extractMetadataFields(
+            mapOf(
+                "title" to listOf("Song"),
+                "ALBUM ARTIST" to listOf("VA"),
+                "DATE" to listOf("2025"),
+                "YEAR" to listOf("2020"),
+                "TRACKNUMBER" to listOf("4/10"),
+                "DISCNUMBER" to listOf("0/3"),
+                "COMMENT" to listOf("note")
+            )
+        )
+        assertEquals(listOf("Song"), extracted[MetadataField.TITLE])
+        assertEquals(listOf("VA"), extracted[MetadataField.ALBUM_ARTIST])
+        assertEquals(listOf("2025"), extracted[MetadataField.YEAR])
+        assertEquals(listOf("4"), extracted[MetadataField.TRACK_NUMBER])
+        assertEquals(listOf("10"), extracted[MetadataField.TRACK_TOTAL])
+        assertEquals(emptyList(), extracted[MetadataField.DISC_NUMBER])
+        assertEquals(listOf("3"), extracted[MetadataField.DISC_TOTAL])
+        assertEquals(listOf("note"), extracted[MetadataField.COMMENT])
+
+        val fallbackYear = SpwMetadataBridge.extractMetadataFields(mapOf("YEAR" to listOf("1999")))
+        assertEquals(listOf("1999"), fallbackYear[MetadataField.YEAR])
+
+        val separateTotal = SpwMetadataBridge.extractMetadataFields(
+            mapOf("TRACKNUMBER" to listOf("2"), "TOTALTRACKS" to listOf("12"))
+        )
+        assertEquals(listOf("2"), separateTotal[MetadataField.TRACK_NUMBER])
+        assertEquals(listOf("12"), separateTotal[MetadataField.TRACK_TOTAL])
+    }
+
+    @Test
+    fun `nebula edit ops format track pairs by container and delete stale aliases`() {
+        val mp3Track = SavedPlaylistTrack("1", "t", "a", "b", "aa", "C:/fixture/a.mp3")
+        val mp3Raw = mapOf("YEAR" to listOf("2020"), "TRACKNUMBER" to listOf("4/10"), "COMMENT" to listOf("old"))
+        val mp3Expected = HostTrackMetadata(mp3Track, SpwMetadataBridge.extractMetadataFields(mp3Raw), 10, "t", "k")
+        val mp3Ops = SpwMetadataBridge.buildMetadataEditOps(
+            mp3Track.path, mp3Raw, mp3Expected,
+            mapOf(MetadataField.YEAR to "2024", MetadataField.TRACK_NUMBER to "5", MetadataField.COMMENT to "")
+        )
+        assertEquals(
+            listOf(
+                SpwMetadataBridge.EDIT_OP_SET_PROPERTY to ("DATE" to "2024"),
+                SpwMetadataBridge.EDIT_OP_DELETE_PROPERTY to ("YEAR" to ""),
+                SpwMetadataBridge.EDIT_OP_DELETE_PROPERTY to ("COMMENT" to ""),
+                SpwMetadataBridge.EDIT_OP_SET_PROPERTY to ("TRACKNUMBER" to "5/10")
+            ),
+            mp3Ops.map { it.op to (String(it.arg0, Charsets.UTF_8) to String(it.arg1, Charsets.UTF_8)) }
+        )
+
+        val flacTrack = SavedPlaylistTrack("2", "t", "a", "b", "aa", "C:/fixture/a.flac")
+        val flacRaw = mapOf("TRACKNUMBER" to listOf("4"), "TRACKTOTAL" to listOf("10"), "ALBUM ARTIST" to listOf("Old"))
+        val flacExpected = HostTrackMetadata(flacTrack, SpwMetadataBridge.extractMetadataFields(flacRaw), 10, "t", "k")
+        val flacOps = SpwMetadataBridge.buildMetadataEditOps(
+            flacTrack.path, flacRaw, flacExpected,
+            mapOf(MetadataField.TRACK_NUMBER to "5", MetadataField.ALBUM_ARTIST to "New")
+        )
+        assertEquals(
+            listOf(
+                SpwMetadataBridge.EDIT_OP_SET_PROPERTY to ("ALBUMARTIST" to "New"),
+                SpwMetadataBridge.EDIT_OP_DELETE_PROPERTY to ("ALBUM ARTIST" to ""),
+                SpwMetadataBridge.EDIT_OP_SET_PROPERTY to ("TRACKNUMBER" to "5"),
+                SpwMetadataBridge.EDIT_OP_SET_PROPERTY to ("TRACKTOTAL" to "10")
+            ),
+            flacOps.map { it.op to (String(it.arg0, Charsets.UTF_8) to String(it.arg1, Charsets.UTF_8)) }
+        )
+
+        val clearYearOps = SpwMetadataBridge.buildMetadataEditOps(
+            mp3Track.path, mp3Raw, mp3Expected, mapOf(MetadataField.YEAR to "")
+        )
+        assertEquals(
+            listOf(
+                SpwMetadataBridge.EDIT_OP_DELETE_PROPERTY to ("DATE" to ""),
+                SpwMetadataBridge.EDIT_OP_DELETE_PROPERTY to ("YEAR" to "")
+            ),
+            clearYearOps.map { it.op to (String(it.arg0, Charsets.UTF_8) to String(it.arg1, Charsets.UTF_8)) }
+        )
+    }
+
     private class Fixture(count: Int = 2, timer: TimerFixture? = null) {
         var allowed = true
         var items = (1..count).map { MediaItem("Library title $it", "Artist", "Album", "Artist", "C:/fixture/$it.flac", "$it", 2000, "Pop", it, 1000, true, false) }

@@ -12,7 +12,7 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) { $OutDir = Join-Path $repoRoot "buil
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $zipPath = Join-Path $OutDir ("spw-ai-assistant-$version-source-" + (Get-Date -Format "yyyyMMdd-HHmmss-fff") + ".zip")
 
-$excludeDirs = @('build', '.gradle', '.idea', '.git', '.kotlin', '.tmp', 'target', 'out', 'logs', '__pycache__')
+$excludeDirs = @('build', '.gradle', '.idea', '.git', '.kotlin', '.tmp', '.agents', 'target', 'out', 'logs', '__pycache__')
 $excludeNames = @('config.json', 'presets.json', 'personal_preferences.json', 'chat_history.json', 'export_history.json', 'chatgpt_auth.json', 'bridge.json', 'bridge_settings.json', 'local.properties')
 $excludeExts = @('.spmod', '.log', '.hprof', '.zip', '.pyc', '.exe', '.dll')
 $files = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
@@ -22,7 +22,7 @@ function Add-SourceFiles([string]$Directory) {
         if (-not $item.PSIsContainer -and (($excludeNames -contains $item.Name) -or ($excludeExts -contains $item.Extension.ToLowerInvariant()))) { continue }
         $relative = $item.FullName.Substring($repoRoot.Length).TrimStart('\', '/').Replace('\', '/')
         if (-not $IncludeDevelopmentDocs -and -not $item.PSIsContainer -and
-            ($relative -in @('AGENTS.md', 'CHANGELOG.md') -or $relative -match '^docs/[^/]+\.md$')) { continue }
+            ($relative -in @('AGENTS.md', 'ARCHITECTURE.md', 'CHANGELOG.md') -or $relative -match '^docs/[^/]+\.md$')) { continue }
         if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw "源码包不接受联接或符号链接：$($item.Name)" }
         if ($item.PSIsContainer) { Add-SourceFiles $item.FullName } else { $files.Add($item) }
     }

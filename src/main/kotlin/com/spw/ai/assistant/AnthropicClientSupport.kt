@@ -409,6 +409,7 @@ internal class AnthropicRunner(
                 val errBody = transport.readResponseBody(conn, status)
                 if ((status in 400..422 || status == 403) && ProviderWebSearch.hasAnthropicWebSearch(body) &&
                     ProviderWebSearch.isWebSearchCompatibilityError(status, errBody)) {
+                    AuraLog.warn("Anthropic 内置联网搜索参数被拒绝（HTTP $status），已自动剥离并重试。")
                     onWebSearchDisabled()
                     val stripped = ProviderWebSearch.stripAnthropicWebSearch(body)
                     transport.diagnostics?.compatibilityRetry()

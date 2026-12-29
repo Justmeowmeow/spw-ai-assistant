@@ -217,7 +217,8 @@ internal fun rememberSpwPalette(): SpwPalette {
     val fontFamily = SaltTheme.textStyles.main.fontFamily
     val contentTint = rememberHostContentSurfaceTint()
     val windowStyle = readHostWindowStyleName()
-    val isTranslucentBackdrop = (windowStyle.isNotBlank() && windowStyle != "None") || hasHostCustomWallpaper()
+    val hasCustomWallpaper = hasHostCustomWallpaper()
+    val isTranslucentBackdrop = (windowStyle.isNotBlank() && windowStyle != "None") || hasCustomWallpaper
     val useTransparentCanvas = EmbeddedUiHooks.isHostContentHiddenHookActive
 
     if (!hostDark) {
@@ -280,21 +281,28 @@ internal fun rememberSpwPalette(): SpwPalette {
     }
     // 保留 4 种深色样式各自的原生半透明卡片色（None #08FFFFFF / Acrylic·Mica·MicaAlt #0DFFFFFF）
     val cardBg = saltColors.subBackground
+    val darkAccent = if (highlight == DarkSpwPalette.accentText) DarkSpwPalette.accent else highlight
+    val darkUserBubbleBg = darkAccent.copy(alpha = 0.17f)
+    val darkInputBg = if (hasCustomWallpaper) saltColors.subBackground else DarkSpwPalette.inputBg
+    val darkAssistantBg = if (hasCustomWallpaper) saltColors.subBackground else DarkSpwPalette.assistantBubbleBg
     return DarkSpwPalette.copy(
         fontFamily = fontFamily,
         canvasBg = canvasBg,
         cardBg = cardBg,
         popupBg = popupBg,
+        inputBg = darkInputBg,
         border = border,
         borderSubtle = border.copy(alpha = (border.alpha * 0.6f).coerceAtLeast(0.06f)),
         textPrimary = saltColors.text,
         textSecondary = saltColors.subText,
         textMuted = saltColors.text.copy(alpha = 0.48f),
+        accent = darkAccent,
         accentSoft = highlight.copy(alpha = 0.16f),
         accentBorder = highlight.copy(alpha = 0.38f),
         accentText = highlight,
-        userBubbleBg = Color(0xFF0088FF).copy(alpha = 0.17f),
+        userBubbleBg = darkUserBubbleBg,
         userBubbleBorder = highlight.copy(alpha = 0.34f),
+        assistantBubbleBg = darkAssistantBg,
         success = saltColors.success,
         warn = saltColors.warning,
         error = saltColors.error,

@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.InternalComposeApi
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,15 +26,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.jvm.functions.Function3
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.HookHandle
 
 /**
- * SPW 1.20 左侧栏与主内容区原生 Compose UI Hook 管理器（实验性）
+ * SPW 1.21 左侧栏与主内容区原生 Compose UI Hook 管理器（实验性）
  *
- * 目标 Hook 点（基于 Salt Player for Windows 1.20.0）：
+ * 目标 Hook 点（基于 Salt Player for Windows 1.21.0）：
  * 1. 主内容区：在 MainSurface 的 NavigationContent 之后叠加 AI 助手页面（位于所有内容页和其他插件之上，左侧栏与底部迷你播放器之下）
  * 2. 左侧边栏：在设置路由项之前插入入口，原生路由项继续由宿主渲染
  * 3. 路由联动：Hook Navigator.navigate / replace，点击其他侧边栏菜单时自动关闭 AI 助手页面
@@ -56,6 +58,12 @@ class EmbeddedUiHooks(
     val isEmbeddedActive: Boolean get() = installState == InstallState.ACTIVE
 
     @Volatile
+    private var layerHookInstalled: Boolean = false
+
+    @Volatile
+    private var appNavHookInstalled: Boolean = false
+
+    @Volatile
     var sidebarHookInstalled: Boolean = false
         private set
 
@@ -74,48 +82,87 @@ class EmbeddedUiHooks(
         val registrar = WorkshopApi.hookRegistrar
 
         // 1. 主内容区叠加层 Hook：
-        // 注意：不在 start() 中同步 replaceComposable(AppNavigationKt)，避免在 SPW 权限弹窗（EnableModSheet）
-        // 仍挂在 NavBackStack 上时热重转换 AppNavigationKt 导致权限弹窗重弹两次；
-        // 透明隐藏 Hook 将在用户首次点击 Aura 入口时通过 ensureHostContentHideHookInstalled() 延迟安装。
-        // 挂在 AppNavigation 之后，priority = 100（高于默认 50，因此在 Compose Box 中先绘制、位于默认优先级插件之下，
-        // 不会盖住不发 Navigator 通知的第三方插件页面）
-        val appNavResult = runCatching {
+        // 注意：不在 start() 中同步安装 replaceComposable，避免在 SPW 权限弹窗（EnableModSheet）
+        // 仍挂在 NavBackStack 上时热重转换宿主导航导致权限弹窗重弹两次；
+        // 严禁对 AppNavigationKt.Content 下方（如 NavDisplay）使用延迟 replaceComposable，否则会复用父级
+        // SaveableStateHolder 并触发 Key <Route> was used multiple times 崩溃。
+        // 首选挂在 NAV_CONTENT_SINGLETON_CLASS -> LayerKt.Layer 唯一调用点（位于 AppNavigation 与 SaveableStateHolder 之上，
+        // 且与 Salt FM 所挂的内层 AppNavigationKt.AppNavigation 完全解耦，避开 REPLACE 单槽位 .take(1) 冲突）。
+        val layerResult = runCatching {
             registrar.afterComposable(
-                className = APP_NAVIGATION_CLASS,
-                methodName = APP_NAVIGATION_METHOD,
+                className = LAYER_CLASS,
+                methodName = LAYER_METHOD,
                 inClass = NAV_CONTENT_SINGLETON_CLASS,
+                parameterTypes = LAYER_PARAM_TYPES,
                 priority = 100
-            ) {
-                EmbeddedHostOverlay(controller, startInsetDp = 0f)
+            ) { call ->
+                val layerModifier = (call.getArgument(0) as? Modifier) ?: Modifier.fillMaxSize()
+                Box(modifier = layerModifier) {
+                    EmbeddedHostOverlay(
+                        controller = controller,
+                        startInsetDp = 0f,
+                        onEnsureHostHideHook = ::ensureHostContentHideHookInstalled
+                    )
+                }
             }
         }
 
-        if (appNavResult.isSuccess) {
-            if (!own(appNavResult.getOrThrow()) { installState = InstallState.ACTIVE }) return
+        if (layerResult.isSuccess) {
+            if (!own(layerResult.getOrThrow()) {
+                    layerHookInstalled = true
+                    installState = InstallState.ACTIVE
+                }) return
         } else {
-            AuraLog.warn("AppNavigation Hook 安装失败，尝试 NavigationContent", appNavResult.exceptionOrNull())
-            val surfaceContentResult = runCatching {
+            AuraLog.warn("Layer Hook 安装失败，尝试 AppNavigation", layerResult.exceptionOrNull())
+            val appNavResult = runCatching {
                 registrar.afterComposable(
-                    className = NAV_CONTENT_CLASS,
-                    methodName = NAV_CONTENT_METHOD,
-                    inClass = MAIN_SURFACE_CLASS,
-                    parameterTypes = listOf(
-                        "dev.chrisbanes.haze.HazeState",
-                        "androidx.compose.ui.Modifier",
-                        "float",
-                        "float"
-                    ),
-                    priority = 50
-                ) { call ->
-                    val startInsetDp = (call.getArgument(2) as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
-                    EmbeddedHostOverlay(controller, startInsetDp)
+                    className = APP_NAVIGATION_CLASS,
+                    methodName = APP_NAVIGATION_METHOD,
+                    inClass = NAV_CONTENT_SINGLETON_CLASS,
+                    priority = 100
+                ) {
+                    EmbeddedHostOverlay(
+                        controller = controller,
+                        startInsetDp = 0f,
+                        onEnsureHostHideHook = ::ensureHostContentHideHookInstalled
+                    )
                 }
             }
-            surfaceContentResult.onSuccess { handle ->
-                if (!own(handle) { installState = InstallState.ACTIVE }) return
-            }.onFailure { err ->
-                AuraLog.warn("主内容区 Hook 安装失败", err)
-                return
+
+            if (appNavResult.isSuccess) {
+                if (!own(appNavResult.getOrThrow()) {
+                        appNavHookInstalled = true
+                        installState = InstallState.ACTIVE
+                    }) return
+            } else {
+                AuraLog.warn("AppNavigation Hook 安装失败，尝试 NavigationContent", appNavResult.exceptionOrNull())
+                val surfaceContentResult = runCatching {
+                    registrar.afterComposable(
+                        className = NAV_CONTENT_CLASS,
+                        methodName = NAV_CONTENT_METHOD,
+                        inClass = MAIN_SURFACE_CLASS,
+                        parameterTypes = listOf(
+                            "dev.chrisbanes.haze.HazeState",
+                            "androidx.compose.ui.Modifier",
+                            "float",
+                            "float"
+                        ),
+                        priority = 50
+                    ) { call ->
+                        val startInsetDp = (call.getArgument(2) as? Number)?.toFloat()?.coerceAtLeast(0f) ?: 0f
+                        EmbeddedHostOverlay(
+                            controller = controller,
+                            startInsetDp = startInsetDp,
+                            onEnsureHostHideHook = ::ensureHostContentHideHookInstalled
+                        )
+                    }
+                }
+                surfaceContentResult.onSuccess { handle ->
+                    if (!own(handle) { installState = InstallState.ACTIVE }) return
+                }.onFailure { err ->
+                    AuraLog.warn("主内容区 Hook 安装失败", err)
+                    return
+                }
             }
         }
 
@@ -288,37 +335,87 @@ class EmbeddedUiHooks(
 
     @OptIn(InternalComposeApi::class)
     fun ensureHostContentHideHookInstalled() {
-        if (!isEmbeddedActive || !hostContentHideHookAttempted.compareAndSet(false, true)) return
+        if (!isEmbeddedActive || (!layerHookInstalled && !appNavHookInstalled) ||
+            !hostContentHideHookAttempted.compareAndSet(false, true)
+        ) return
         if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) return
 
-        runCatching {
-            val sharedLayoutMethod = Class.forName(SpwHostSymbols.SHARED_TRANSITION_SCOPE_CLASS).getMethod(
-                SpwHostSymbols.SHARED_TRANSITION_LAYOUT_METHOD,
-                Modifier::class.java,
-                Function3::class.java,
-                Composer::class.java,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType
-            )
-            WorkshopApi.hookRegistrar.replaceComposable(
-                className = SpwHostSymbols.SHARED_TRANSITION_SCOPE_CLASS,
-                methodName = SpwHostSymbols.SHARED_TRANSITION_LAYOUT_METHOD,
-                inClass = APP_NAVIGATION_CLASS,
-                parameterTypes = listOf(
-                    "androidx.compose.ui.Modifier",
-                    "kotlin.jvm.functions.Function3"
+        val installResult = if (layerHookInstalled) {
+            runCatching {
+                val layerMethod = Class.forName(LAYER_CLASS).getMethod(
+                    LAYER_METHOD,
+                    Modifier::class.java,
+                    Boolean::class.javaPrimitiveType,
+                    Function3::class.java,
+                    Composer::class.java,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
                 )
-            ) { call ->
-                val origModifier = (call.getArgument(0) as? Modifier) ?: Modifier.fillMaxSize()
-                val origContent = call.getArgument(1)
-                val effectiveModifier = origModifier.isolateHiddenHostFocus(controller.isOpen)
-                sharedLayoutMethod.invoke(null, effectiveModifier, origContent, currentComposer, 0, 0)
+                WorkshopApi.hookRegistrar.replaceComposable(
+                    className = LAYER_CLASS,
+                    methodName = LAYER_METHOD,
+                    inClass = NAV_CONTENT_SINGLETON_CLASS,
+                    parameterTypes = LAYER_PARAM_TYPES,
+                    priority = 100
+                ) { call ->
+                    val activeOwner = hostContentHideOwner
+                    SideEffect {
+                        if (activeOwner === this@EmbeddedUiHooks && hostContentHideRenderedOwner !== this@EmbeddedUiHooks) {
+                            hostContentHideRenderedOwner = this@EmbeddedUiHooks
+                        }
+                    }
+                    val modifier = (call.getArgument(0) as? Modifier) ?: Modifier.fillMaxSize()
+                    val hasBackground = (call.getArgument(1) as? Boolean) ?: false
+                    val content = call.getArgument(2)
+                    layerMethod.invoke(
+                        null,
+                        modifier.isolateHiddenHostFocus(controller.isOpen),
+                        hasBackground,
+                        content,
+                        currentComposer,
+                        0,
+                        0
+                    )
+                }
             }
-        }.onSuccess { handle ->
+        } else {
+            runCatching {
+                val appNavigationMethod = Class.forName(APP_NAVIGATION_CLASS).getMethod(
+                    APP_NAVIGATION_METHOD,
+                    Composer::class.java,
+                    Int::class.javaPrimitiveType
+                )
+                WorkshopApi.hookRegistrar.replaceComposable(
+                    className = APP_NAVIGATION_CLASS,
+                    methodName = APP_NAVIGATION_METHOD,
+                    inClass = NAV_CONTENT_SINGLETON_CLASS,
+                    parameterTypes = emptyList(),
+                    priority = 100
+                ) {
+                    val activeOwner = hostContentHideOwner
+                    SideEffect {
+                        if (activeOwner === this@EmbeddedUiHooks && hostContentHideRenderedOwner !== this@EmbeddedUiHooks) {
+                            hostContentHideRenderedOwner = this@EmbeddedUiHooks
+                        }
+                    }
+                    Box(Modifier.fillMaxSize().isolateHiddenHostFocus(controller.isOpen)) {
+                        appNavigationMethod.invoke(null, currentComposer, 0)
+                    }
+                }
+            }
+        }
+
+        installResult.onSuccess { handle ->
             own(handle) { Snapshot.withMutableSnapshot { hostContentHideOwner = this@EmbeddedUiHooks } }
-            AuraLog.info("主路由透明隐藏 Hook 延迟安装成功（已启用 8 种原生窗口材质透出）。")
+            val targetDesc = if (layerHookInstalled) "NAV_CONTENT_SINGLETON -> LayerKt.Layer" else "NAV_CONTENT_SINGLETON -> AppNavigationKt.AppNavigation"
+            AuraLog.info("主路由透明隐藏 Hook 延迟安装成功（已包装 $targetDesc 并启用原生窗口材质透出）。")
         }.onFailure { err ->
-            hookLifetime.commit { Snapshot.withMutableSnapshot { if (hostContentHideOwner === this@EmbeddedUiHooks) hostContentHideOwner = null } }
+            hookLifetime.commit {
+                Snapshot.withMutableSnapshot {
+                    if (hostContentHideOwner === this@EmbeddedUiHooks) hostContentHideOwner = null
+                    if (hostContentHideRenderedOwner === this@EmbeddedUiHooks) hostContentHideRenderedOwner = null
+                }
+            }
             AuraLog.warn("主路由透明隐藏 Hook 安装失败，回退至不透明画布模式", err)
         }
     }
@@ -326,9 +423,14 @@ class EmbeddedUiHooks(
     fun uninstall() {
         hookLifetime.close {
             installState = InstallState.INACTIVE
+            layerHookInstalled = false
+            appNavHookInstalled = false
             sidebarHookInstalled = false
             topBarHookInstalled = false
-            Snapshot.withMutableSnapshot { if (hostContentHideOwner === this@EmbeddedUiHooks) hostContentHideOwner = null }
+            Snapshot.withMutableSnapshot {
+                if (hostContentHideOwner === this@EmbeddedUiHooks) hostContentHideOwner = null
+                if (hostContentHideRenderedOwner === this@EmbeddedUiHooks) hostContentHideRenderedOwner = null
+            }
         }
     }
 
@@ -340,13 +442,22 @@ class EmbeddedUiHooks(
         internal var bypassSidebarStyleMask: Boolean = false
 
         private var hostContentHideOwner: EmbeddedUiHooks? by mutableStateOf(null)
-        internal val isHostContentHiddenHookActive: Boolean get() = hostContentHideOwner != null
+        private var hostContentHideRenderedOwner: EmbeddedUiHooks? by mutableStateOf(null)
+        internal val isHostContentHiddenHookActive: Boolean
+            get() = hostContentHideOwner != null && hostContentHideRenderedOwner === hostContentHideOwner
 
         private const val APP_NAVIGATION_CLASS = SpwHostSymbols.APP_NAVIGATION_CLASS
         private const val APP_NAVIGATION_METHOD = SpwHostSymbols.APP_NAVIGATION_METHOD
         private const val NAVIGATOR_CLASS = SpwHostSymbols.NAVIGATOR_CLASS
         private const val MAIN_SURFACE_CLASS = SpwHostSymbols.MAIN_SURFACE_CLASS
         private const val NAV_CONTENT_SINGLETON_CLASS = SpwHostSymbols.NAV_CONTENT_SINGLETON_CLASS
+        private const val LAYER_CLASS = SpwHostSymbols.LAYER_CLASS
+        private const val LAYER_METHOD = SpwHostSymbols.LAYER_METHOD
+        private val LAYER_PARAM_TYPES = listOf(
+            "androidx.compose.ui.Modifier",
+            "boolean",
+            "kotlin.jvm.functions.Function3"
+        )
         private const val SIDEBAR_CLASS = SpwHostSymbols.SIDEBAR_CLASS
         private const val NAV_CONTENT_CLASS = SpwHostSymbols.NAV_CONTENT_CLASS
         private const val NAV_CONTENT_METHOD = SpwHostSymbols.NAV_CONTENT_METHOD
@@ -364,8 +475,15 @@ class EmbeddedUiHooks(
 
 /** 两个宿主 Hook 共用浮层；安装位置、优先级和起始边距仍由各自注册点决定。 */
 @Composable
-internal fun EmbeddedHostOverlay(controller: EmbeddedUiController, startInsetDp: Float) {
+internal fun EmbeddedHostOverlay(
+    controller: EmbeddedUiController,
+    startInsetDp: Float,
+    onEnsureHostHideHook: () -> Unit = {}
+) {
     val focusManager = LocalFocusManager.current
+    LaunchedEffect(controller.isOpen) {
+        if (controller.isOpen) onEnsureHostHideHook()
+    }
     LaunchedEffect(controller.isOpen, controller.openTriggerSeq, controller.showSettingsOverlay) {
         if (controller.isOpen || controller.showSettingsOverlay) {
             focusManager.clearFocus(force = true)

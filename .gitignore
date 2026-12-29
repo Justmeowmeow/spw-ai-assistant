@@ -6,8 +6,10 @@ out/
 local.properties
 .tmp/
 cli/target/
+.agents/
 
 # Local development instructions, changelog and working reports
 /AGENTS.md
+/ARCHITECTURE.md
 /CHANGELOG.md
 /docs/*.md

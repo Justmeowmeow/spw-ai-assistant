@@ -67,7 +67,8 @@ data class HostPreferences(
     val defaultPlaylistCount: Int = PluginConfig.DEFAULT_COUNT,
     val showSidebarEntry: Boolean = true,
     val autoSwitchToListLoop: Boolean = true,
-    val reduceMotion: Boolean = false
+    val reduceMotion: Boolean = false,
+    val showDesktopPet: Boolean = false
 )
 
 data class AiSettings(
@@ -120,6 +121,7 @@ object PluginConfig {
     // 宿主偏好只在此读取，由控制器投影给界面。
     const val KEY_DEFAULT_COUNT = "playlist.default_count"
     const val KEY_SHOW_SIDEBAR_ENTRY = "ui.show_sidebar_entry"
+    const val KEY_SHOW_DESKTOP_PET = "ui.show_desktop_pet"
     const val KEY_AUTO_LIST_LOOP = "playback.auto_list_loop"
     const val KEY_REDUCE_MOTION = "ui.reduce_motion"
 
@@ -171,12 +173,14 @@ object PluginConfig {
             parsePlaylistCount(numVal)
         }
         val showSidebar = runCatching { h.get(KEY_SHOW_SIDEBAR_ENTRY, true) }.getOrDefault(true)
+        val showDesktopPet = runCatching { h.get(KEY_SHOW_DESKTOP_PET, false) }.getOrDefault(false)
         val autoListLoop = runCatching { h.get(KEY_AUTO_LIST_LOOP, true) }.getOrDefault(true)
         return HostPreferences(
             defaultPlaylistCount = count,
             showSidebarEntry = showSidebar,
             autoSwitchToListLoop = autoListLoop,
-            reduceMotion = h.get(KEY_REDUCE_MOTION, false)
+            reduceMotion = h.get(KEY_REDUCE_MOTION, false),
+            showDesktopPet = showDesktopPet
         )
     }
 

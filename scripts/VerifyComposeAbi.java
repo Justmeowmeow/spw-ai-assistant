@@ -274,15 +274,18 @@ public class VerifyComposeAbi {
         void callsite(String caller, String targetOwner, MethodModel target) throws IOException {
             count()[0]++;
             if (load(caller) == null || target == null) { count()[2]++; return; }
+            int hits = 0;
             for (var m : load(caller).methods()) {
                 if (m.code().isEmpty()) continue;
                 for (var code : m.code().get()) {
                     if (code instanceof InvokeInstruction call && call.owner().asInternalName().equals(targetOwner)
                         && call.name().equalsString(target.methodName().stringValue())
-                        && call.type().equalsString(target.methodType().stringValue())) return;
+                        && call.type().equalsString(target.methodType().stringValue())) hits++;
                 }
             }
-            fail("MISSING HOOK CALLSITE: " + caller + " -> " + targetOwner + "." + target.methodName());
+            if (hits == 1) return;
+            if (hits == 0) fail("MISSING HOOK CALLSITE: " + caller + " -> " + targetOwner + "." + target.methodName());
+            else fail("AMBIGUOUS HOOK CALLSITE (" + hits + " calls): " + caller + " -> " + targetOwner + "." + target.methodName());
         }
 
         int verify() throws IOException {
@@ -298,8 +301,13 @@ public class VerifyComposeAbi {
             mapped(owner("MAIN_CONTENT_TINT_CLASS"), "MAIN_CONTENT_TINT_METHOD", "(" + composer + ")J", true);
 
             group = "hooks";
-            var appNav = composable(owner("APP_NAVIGATION_CLASS"), "APP_NAVIGATION_METHOD", null);
+            var appNav = composable(owner("APP_NAVIGATION_CLASS"), "APP_NAVIGATION_METHOD", "");
+            mapped(owner("APP_NAVIGATION_CLASS"), "APP_NAVIGATION_METHOD", "(" + composer + "I)V", true);
             callsite(owner("NAV_CONTENT_SINGLETON_CLASS"), owner("APP_NAVIGATION_CLASS"), appNav);
+            String layerParams = "Landroidx/compose/ui/Modifier;ZLkotlin/jvm/functions/Function3;";
+            var layer = composable(owner("LAYER_CLASS"), "LAYER_METHOD", layerParams);
+            mapped(owner("LAYER_CLASS"), "LAYER_METHOD", "(" + layerParams + composer + "II)V", true);
+            callsite(owner("NAV_CONTENT_SINGLETON_CLASS"), owner("LAYER_CLASS"), layer);
             var content = composable(owner("NAV_CONTENT_CLASS"), "NAV_CONTENT_METHOD",
                 "Ldev/chrisbanes/haze/HazeState;Landroidx/compose/ui/Modifier;FF");
             callsite(owner("MAIN_SURFACE_CLASS"), owner("NAV_CONTENT_CLASS"), content);
@@ -314,9 +322,6 @@ public class VerifyComposeAbi {
             mapped(owner("SIDEBAR_ROUTE_ITEM_CLASS"), "SIDEBAR_ROUTE_GETTER", "()" + type("SCREEN_ROUTE_CLASS"), false);
             var caption = composable(owner("DEBUG_CAPTION_BUTTON_CLASS"), "DEBUG_CAPTION_BUTTON_METHOD", "");
             callsite(owner("CAPTION_BUTTONS_CLASS"), owner("DEBUG_CAPTION_BUTTON_CLASS"), caption);
-            var shared = mapped(owner("SHARED_TRANSITION_SCOPE_CLASS"), "SHARED_TRANSITION_LAYOUT_METHOD",
-                "(Landroidx/compose/ui/Modifier;Lkotlin/jvm/functions/Function3;" + composer + "II)V", true);
-            callsite(owner("APP_NAVIGATION_CLASS"), owner("SHARED_TRANSITION_SCOPE_CLASS"), shared);
             mapped(owner("SIDEBAR_ITEM_LAYOUT_CLASS"), "SIDEBAR_ITEM_STYLE_LOCAL_GETTER",
                 "()Landroidx/compose/runtime/ProvidableCompositionLocal;", true);
             String style = owner("SIDEBAR_ITEM_STYLE_CLASS");
@@ -388,10 +393,11 @@ public class VerifyComposeAbi {
             String playbackService = returnedOwner(controller, "PLAYBACK_SERVICE_GETTER", "()", false);
             mapped(playbackService, "PLAYBACK_PLAYER_GETTER", "()" + type("PISCES_PLAYER_CLASS"), false);
             String player = owner("PISCES_PLAYER_CLASS");
-            returnedOwner(player, "PISCES_PLAYER_MODE_METHOD", "()", false);
+            mapped(player, "PISCES_PLAYER_MODE_METHOD", "()Lcom/xuncorp/pisces/PiscesPlayer$Mode;", false);
             mapped(player, "PISCES_PLAYER_VOLUME_METHOD", "()F", false);
             String playbackError = returnedOwner(player, "PISCES_PLAYER_ERROR_METHOD", "()", false);
-            returnedOwner(playbackError, "PISCES_ERROR_CODE_METHOD", "()", false);
+            String errorCode = returnedOwner(playbackError, "PISCES_ERROR_CODE_METHOD", "()", false);
+            if (errorCode != null) method(errorCode, "values", "()[L" + errorCode + ";", true, false);
             mapped(controller, "PLAYBACK_INFO_METHOD", "()" + type("PISCES_INFO_CLASS"), false);
             String info = owner("PISCES_INFO_CLASS");
             mapped(info, "PISCES_INFO_RATE_METHOD", "()I", false);
@@ -434,8 +440,10 @@ public class VerifyComposeAbi {
             mapped(vriCompanion, "VRI_FROM_PATH_METHOD", "(" + string + ")" + type("VRI_CLASS"), false);
             mapped(vri, "VRI_VALUE_METHOD", "()" + string, false);
             method(owner("FOLDER_ENTITY_CLASS"), "<init>", "(" + string + "JZ" + string + ")V", false, false);
-            if (db != null) method(owner("FOLDER_REPO_CLASS"), "<init>", "(L" + db + ";)V", false, false);
-            mapped(owner("FOLDER_REPO_CLASS"), "FOLDER_REPO_ADD_METHOD", "(" + type("FOLDER_ENTITY_CLASS") + continuation + ")" + object, false);
+            String folderRepo = owner("FOLDER_REPO_CLASS");
+            String folderCompanion = field(folderRepo, "FOLDER_REPO_COMPANION_FIELD", null);
+            mapped(folderCompanion, "FOLDER_REPO_INSTANCE_METHOD", "()" + type("FOLDER_REPO_CLASS"), false);
+            mapped(folderRepo, "FOLDER_REPO_ADD_METHOD", "(" + type("FOLDER_ENTITY_CLASS") + continuation + ")" + object, false);
             field(owner("LIBRARY_SCANNER_CLASS"), "LIBRARY_SCANNER_INSTANCE_FIELD", type("LIBRARY_SCANNER_CLASS"));
             mapped(owner("LIBRARY_SCANNER_CLASS"), "LIBRARY_SCANNER_SCAN_METHOD", "()V", false);
             String service = owner("REPO_SERVICE_CLASS");
@@ -448,29 +456,16 @@ public class VerifyComposeAbi {
             String genres = owner("GENRE_CATALOG_CLASS");
             mapped(genres, "GENRE_VALUES_METHOD", "()[" + type("GENRE_CATALOG_CLASS"), true);
             mapped(genres, "GENRE_TAGS_METHOD", "()" + list, false);
-            String audioIo = owner("TAG_AUDIO_IO_CLASS");
-            String audioFile = owner("TAG_AUDIO_FILE_CLASS");
-            String tag = owner("TAG_CLASS");
-            String fieldKey = owner("TAG_FIELD_KEY_CLASS");
-            mapped(audioIo, "TAG_READ_METHOD", "(Ljava/io/File;)" + type("TAG_AUDIO_FILE_CLASS"), true);
-            mapped(audioFile, "TAG_GET_METHOD", "()" + type("TAG_CLASS"), false);
-            mapped(audioFile, "TAG_CREATE_METHOD", "()" + type("TAG_CLASS"), false);
-            mapped(audioFile, "TAG_COMMIT_METHOD", "()V", false);
-            mapped(tag, "TAG_ALL_METHOD", "(" + type("TAG_FIELD_KEY_CLASS") + ")" + list, false);
-            mapped(tag, "TAG_SET_METHOD", "(" + type("TAG_FIELD_KEY_CLASS") + "[" + string + ")V", false);
-            mapped(tag, "TAG_DELETE_METHOD", "(" + type("TAG_FIELD_KEY_CLASS") + ")V", false);
-            String artwork = owner("TAG_ARTWORK_CLASS");
-            method(owner("TAG_STANDARD_ARTWORK_CLASS"), "<init>", "()V", false, false);
-            mapped(tag, "TAG_ARTWORK_LIST_METHOD", "()" + list, false);
-            mapped(tag, "TAG_ARTWORK_DELETE_METHOD", "()V", false);
-            mapped(tag, "TAG_SET_METHOD", "(" + type("TAG_ARTWORK_CLASS") + ")V", false);
-            mapped(artwork, "TAG_ARTWORK_DATA_METHOD", "()[B", false);
-            mapped(artwork, "TAG_ARTWORK_DATA_SETTER", "([B)V", false);
-            mapped(artwork, "TAG_ARTWORK_MIME_SETTER", "(" + string + ")V", false);
-            mapped(artwork, "TAG_ARTWORK_TYPE_SETTER", "(I)V", false);
-            for (String key : List.of("TAG_FIELD_TITLE", "TAG_FIELD_ARTIST", "TAG_FIELD_ALBUM", "TAG_FIELD_ALBUM_ARTIST",
-                    "TAG_FIELD_GENRE", "TAG_FIELD_YEAR", "TAG_FIELD_TRACK", "TAG_FIELD_TRACK_TOTAL", "TAG_FIELD_DISC",
-                    "TAG_FIELD_DISC_TOTAL", "TAG_FIELD_COMMENT")) field(fieldKey, key, type("TAG_FIELD_KEY_CLASS"));
+            mapped(owner("NEBULA_DESKTOP_KT_CLASS"), "NEBULA_DESKTOP_GETTER", "()" + type("NEBULA_CLASS"), true);
+            mapped(owner("NEBULA_CLASS"), "NEBULA_OPEN_METHOD", "(" + string + ")" + type("NEBULA_AUDIO_FILE_CLASS"), true);
+            mapped(owner("NEBULA_AUDIO_FILE_CLASS"), "NEBULA_AUDIO_READ_ARTWORK_METHOD", "(" + type("NEBULA_ARTWORK_SELECTOR_CLASS") + ")[B", false);
+            method(owner("NEBULA_AUDIO_FILE_CLASS"), "close", "()V", false, false);
+            field(owner("NEBULA_ARTWORK_SELECTOR_CLASS"), "NEBULA_ARTWORK_SELECTOR_COVER_FIELD", type("NEBULA_ARTWORK_SELECTOR_CLASS"));
+            mapped(owner("NEBULA_JNI_CLASS"), "NEBULA_JNI_QUERY_METHOD", "([BJI[BI)[B", true);
+            mapped(owner("NEBULA_JNI_CLASS"), "NEBULA_JNI_EDIT_METHOD", "([BJ[I[[BLjava/io/OutputStream;)[B", true);
+            method(owner("NEBULA_READER_CLASS"), "<init>", "([B)V", false, false);
+            mapped(owner("NEBULA_READER_CLASS"), "NEBULA_READER_PROPERTIES_METHOD", "()Ljava/util/Map;", false);
+            returnedOwner(owner("NEBULA_READER_CLASS"), "NEBULA_READER_WRITE_STATS_METHOD", "()", false);
 
             group = "coverage";
             for (String key : symbols.keySet().stream().sorted().toList()) {

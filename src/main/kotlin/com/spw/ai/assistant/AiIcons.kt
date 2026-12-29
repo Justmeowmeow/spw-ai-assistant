@@ -833,3 +833,147 @@ internal fun ScrollToBottomIcon(
         )
     }
 }
+
+/** 迷你播控：上一首矢量图标（左侧圆角竖条 + 实心左指三角） */
+@Composable
+internal fun SkipPreviousIcon(
+    color: Color,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val barW = (w * 0.13f).coerceAtLeast(1.6f)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.18f, h * 0.22f),
+            size = Size(barW, h * 0.56f),
+            cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f)
+        )
+        val triangle = newComposePath().apply {
+            moveTo(w * 0.80f, h * 0.22f)
+            lineTo(w * 0.36f, h * 0.50f)
+            lineTo(w * 0.80f, h * 0.78f)
+            close()
+        }
+        drawPath(path = triangle, color = color)
+    }
+}
+
+/** 迷你播控：下一首矢量图标（实心右指三角 + 右侧圆角竖条） */
+@Composable
+internal fun SkipNextIcon(
+    color: Color,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val barW = (w * 0.13f).coerceAtLeast(1.6f)
+        val triangle = newComposePath().apply {
+            moveTo(w * 0.20f, h * 0.22f)
+            lineTo(w * 0.64f, h * 0.50f)
+            lineTo(w * 0.20f, h * 0.78f)
+            close()
+        }
+        drawPath(path = triangle, color = color)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.82f - barW, h * 0.22f),
+            size = Size(barW, h * 0.56f),
+            cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f)
+        )
+    }
+}
+
+/** 迷你播控：暂停双竖条矢量图标 */
+@Composable
+internal fun PauseBarsIcon(
+    color: Color,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val barW = (w * 0.18f).coerceAtLeast(2.0f)
+        val radius = CornerRadius(barW * 0.45f, barW * 0.45f)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.26f, h * 0.20f),
+            size = Size(barW, h * 0.60f),
+            cornerRadius = radius
+        )
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.74f - barW, h * 0.20f),
+            size = Size(barW, h * 0.60f),
+            cornerRadius = radius
+        )
+    }
+}
+
+/** 迷你播控：光学居中实心播放三角矢量图标 */
+@Composable
+internal fun PlaySolidIcon(
+    color: Color,
+    size: Dp = 13.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val triangle = newComposePath().apply {
+            moveTo(w * 0.28f, h * 0.18f)
+            lineTo(w * 0.82f, h * 0.50f)
+            lineTo(w * 0.28f, h * 0.82f)
+            close()
+        }
+        drawPath(path = triangle, color = color)
+    }
+}
+
+/** 桌宠小窗：在主窗口中展开（右上箭头 + 缺角方框）矢量图标 */
+@Composable
+internal fun OpenExternalIcon(
+    color: Color,
+    size: Dp = 12.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.115f).coerceAtLeast(1.3f)
+        val boxPath = newComposePath().apply {
+            moveTo(w * 0.52f, h * 0.22f)
+            lineTo(w * 0.24f, h * 0.22f)
+            lineTo(w * 0.24f, h * 0.78f)
+            lineTo(w * 0.78f, h * 0.78f)
+            lineTo(w * 0.78f, h * 0.48f)
+        }
+        drawPath(
+            path = boxPath,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.48f, h * 0.52f),
+            end = Offset(w * 0.80f, h * 0.20f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        val head = newComposePath().apply {
+            moveTo(w * 0.58f, h * 0.20f)
+            lineTo(w * 0.80f, h * 0.20f)
+            lineTo(w * 0.80f, h * 0.42f)
+        }
+        drawPath(
+            path = head,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}

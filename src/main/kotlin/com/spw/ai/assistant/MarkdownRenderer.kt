@@ -62,14 +62,15 @@ internal sealed interface MarkdownBlock {
 internal fun MarkdownContent(
     raw: String,
     palette: SpwPalette,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val blocks = remember(raw) { parseMarkdownBlocks(raw) }
     val codeBlockBg = if (palette.isDark) Color(0x14FFFFFF) else Color(0x0A000000)
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         blocks.forEach { block ->
@@ -84,8 +85,8 @@ internal fun MarkdownContent(
                             text = rendered,
                             modifier = Modifier.widthIn(max = ChatTextMaxWidth).fillMaxWidth(),
                             color = palette.textPrimary,
-                            fontSize = 14.sp,
-                            lineHeight = 23.sp,
+                            fontSize = if (compact) 12.sp else 14.sp,
+                            lineHeight = if (compact) 18.sp else 23.sp,
                             fontFamily = palette.fontFamily
                         )
                     }

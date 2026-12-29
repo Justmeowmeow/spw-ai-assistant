@@ -55,6 +55,9 @@ public class VerifyHostSymbolsTest {
                 public static class Other {
                     public static void Render(androidx.compose.runtime.Composer composer, int changed) {}
                 }
+                public static class Ambiguous {
+                    public static void caller() { Render(null, 0); Render(null, 0); }
+                }
             }
             class Parent { public int inherited() { return 1; } }
             """);
@@ -125,12 +128,13 @@ public class VerifyHostSymbolsTest {
             failsOnce(checks, () -> checks.composable("Fixture", "getter", ""));
             failsOnce(checks, () -> checks.callsite("Fixture$Other", "Fixture", render));
             failsOnce(checks, () -> checks.callsite("Fixture", "Fixture$Other", render));
+            failsOnce(checks, () -> checks.callsite("Fixture$Ambiguous", "Fixture", render));
             require(checks.load("MissingClass") == null, "Missing class not detected");
             try {
                 checks.symbol("missingKey");
                 throw new AssertionError("Missing contract key must fail");
             } catch (IllegalArgumentException expected) { /* 发布产物缺契约不可忽略。 */ }
         }
-        System.out.println("Host symbol verifier fixtures: PASS (valid contracts + 27 failure cases)");
+        System.out.println("Host symbol verifier fixtures: PASS (valid contracts + 28 failure cases)");
     }
 }

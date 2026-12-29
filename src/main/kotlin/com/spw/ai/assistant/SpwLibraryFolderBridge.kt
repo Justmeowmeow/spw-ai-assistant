@@ -74,17 +74,20 @@ object SpwLibraryFolderBridge {
             String::class.java
         ).newInstance(vriStr, now, true, finalCustomName)
 
-        val appDb = SpwHostDataBridge.resolveAppDatabase()
         val repoCls = Class.forName(SpwHostSymbols.FOLDER_REPO_CLASS)
-        val repo = repoCls.getConstructor(appDb.javaClass.superclass ?: appDb.javaClass).newInstance(appDb)
+        val companion = repoCls.getField(SpwHostSymbols.FOLDER_REPO_COMPANION_FIELD).get(null)
+            ?: error("无法获取 FolderRepository Companion")
+        val repo = companion.javaClass.getMethod(SpwHostSymbols.FOLDER_REPO_INSTANCE_METHOD).invoke(companion)
+            ?: error("无法获取 FolderRepository 单例")
         val addMethod = repoCls.getMethod(
             SpwHostSymbols.FOLDER_REPO_ADD_METHOD,
             folderCls,
             Continuation::class.java
         )
-        SpwHostDataBridge.runHostBlocking { cont ->
+        val rawResult = SpwHostDataBridge.runHostBlocking { cont ->
             addMethod.invoke(repo, folderEntity, cont)
         }
+        if (rawResult is Result<*>) rawResult.getOrThrow()
 
         if (scanImmediately) {
             triggerLibraryScan(rebuild = false)

@@ -151,7 +151,8 @@ internal class SseAccumulator {
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit = {},
         onReasoningDelta: (String) -> Unit = {},
-        onUsage: (JSONObject) -> Unit = {}
+        onUsage: (JSONObject) -> Unit = {},
+        onWebSearch: () -> Unit = {}
     ): Boolean {
         val trimmed = data.trim()
         if (trimmed.isEmpty()) return false
@@ -171,6 +172,14 @@ internal class SseAccumulator {
             truncated = choice.optString("finish_reason") !in listOf("stop", "tool_calls", "function_call")
         }
         val delta = choice.optJSONObject("delta") ?: choice.optJSONObject("message") ?: return false
+
+        val serverToolCalls = delta.optJSONArray("server_tool_calls")
+        val annotations = delta.optJSONArray("annotations")
+        if ((serverToolCalls != null && serverToolCalls.length() > 0) ||
+            (annotations != null && annotations.length() > 0)
+        ) {
+            onWebSearch()
+        }
 
         val reasoning = when {
             !delta.isNull("reasoning_content") -> delta.optString("reasoning_content", "")

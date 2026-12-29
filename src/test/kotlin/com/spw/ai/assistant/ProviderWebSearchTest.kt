@@ -299,7 +299,27 @@ class ProviderWebSearchTest {
             }
             val prompt = registry.buildSystemPrompt(testSettings(ApiProvider.MOONSHOT, ""), 1)
             assertTrue(prompt.contains("内置联网搜索"))
-            assertTrue(prompt.contains("严禁调用联网搜索"))
+            assertTrue(prompt.contains("严禁联网搜索"))
+            val customPrompt = registry.buildSystemPrompt(testSettings(ApiProvider.CUSTOM, "http://127.0.0.1:11434/v1"), 1)
+            assertFalse(customPrompt.contains("内置联网搜索"))
+            assertTrue(ProviderWebSearch.supportsBuiltInWebSearch(ApiProvider.DEEPSEEK))
+            assertTrue(ProviderWebSearch.supportsBuiltInWebSearch(ApiProvider.OPENAI))
+            assertFalse(ProviderWebSearch.supportsBuiltInWebSearch(ApiProvider.OLLAMA))
+
+            // Verify DeepSeek SSE server_tool_calls & annotations trigger onWebSearch callback
+            val sse = SseAccumulator()
+            var sseSearchEvents = 0
+            sse.acceptDataLine(
+                """{"choices":[{"delta":{"server_tool_calls":[{"index":0,"calls":[{"type":"deepseek_web_search"}]}]}}]}""",
+                onDelta = {},
+                onWebSearch = { sseSearchEvents++ }
+            )
+            sse.acceptDataLine(
+                """{"choices":[{"delta":{"annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com"}}]}}]}""",
+                onDelta = {},
+                onWebSearch = { sseSearchEvents++ }
+            )
+            assertEquals(2, sseSearchEvents)
         } finally {
             registry.close()
         }

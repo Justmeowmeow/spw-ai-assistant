@@ -317,8 +317,24 @@ class OpenAiClient private constructor(
         val phase = ToolPhase(transport.diagnostics)
         val allReasoning = StringBuilder()
 
-        fun toolPhaseMessages() = JSONArray(workingMessages).put(
-            JSONObject().put("role", "system").put("content", TOOL_LOOP_INSTRUCTION))
+        // 与 Responses / Anthropic 协议一致，将工具阶段指令并入首条 system 消息，避免末尾追加第二条 system 干扰缓存与内置联网工具。
+        fun toolPhaseMessages(): JSONArray {
+            val result = JSONArray()
+            if (workingMessages.isNotEmpty() && workingMessages[0].optString("role") == "system") {
+                val mergedSystem = JSONObject(workingMessages[0].toString())
+                    .put("content", workingMessages[0].optString("content") + "\n\n" + TOOL_LOOP_INSTRUCTION)
+                result.put(mergedSystem)
+                for (i in 1 until workingMessages.size) {
+                    result.put(workingMessages[i])
+                }
+            } else {
+                result.put(JSONObject().put("role", "system").put("content", TOOL_LOOP_INSTRUCTION))
+                for (msg in workingMessages) {
+                    result.put(msg)
+                }
+            }
+            return result
+        }
 
         for (round in 1..ToolPhase.MAX_ROUNDS) {
             transport.checkCancelled(isCancelled)
@@ -337,6 +353,7 @@ class OpenAiClient private constructor(
             }
 
             var roundReasoningStarted = false
+            var roundWebSearchReported = false
             val result = postChatCompletionStream(
                     settings = settings,
                     body = body,
@@ -352,6 +369,13 @@ class OpenAiClient private constructor(
                         roundReasoningStarted = true
                         allReasoning.append(piece)
                         onReasoningDelta(piece)
+                    },
+                    onWebSearch = {
+                        onStatus("正在联网搜索...")
+                        if (!roundWebSearchReported) {
+                            roundWebSearchReported = true
+                            onActivity(ConversationActivity("联网搜索", "web_search_$round", "web_search", ActivityStatus.COMPLETE))
+                        }
                     },
                     onWebSearchDisabled = { webSearchEnabled = false },
                     isCancelled = isCancelled
@@ -505,6 +529,7 @@ class OpenAiClient private constructor(
         onDelta: (String) -> Unit,
         onReasoning: () -> Unit,
         onReasoningDelta: (String) -> Unit = {},
+        onWebSearch: () -> Unit = {},
         onWebSearchDisabled: () -> Unit = {},
         isCancelled: () -> Boolean
     ): StreamCompletionResult {
@@ -528,6 +553,7 @@ class OpenAiClient private constructor(
                 // 若当前模型/网关拒绝内置联网搜索字段，先剥离联网参数并重试一次，避免误触发无工具兼容模式
                 if (status in 400..422 && ProviderWebSearch.hasChatCompletionWebSearch(body) &&
                     ProviderWebSearch.isWebSearchCompatibilityError(status, errBody)) {
+                    AuraLog.warn("内置联网搜索参数被当前模型/网关拒绝（HTTP $status），已自动剥离并重试。")
                     onWebSearchDisabled()
                     val stripped = ProviderWebSearch.stripChatCompletionWebSearch(body)
                     transport.diagnostics?.compatibilityRetry()
@@ -539,6 +565,7 @@ class OpenAiClient private constructor(
                         onDelta = onDelta,
                         onReasoning = onReasoning,
                         onReasoningDelta = onReasoningDelta,
+                        onWebSearch = onWebSearch,
                         onWebSearchDisabled = onWebSearchDisabled,
                         isCancelled = isCancelled
                     )
@@ -559,6 +586,7 @@ class OpenAiClient private constructor(
                             onDelta = onDelta,
                             onReasoning = onReasoning,
                             onReasoningDelta = onReasoningDelta,
+                            onWebSearch = onWebSearch,
                             onWebSearchDisabled = onWebSearchDisabled,
                             isCancelled = isCancelled
                         )
@@ -595,7 +623,7 @@ class OpenAiClient private constructor(
                         val done = accumulator.acceptDataLine(data, { piece ->
                             transport.receivedText(conn, piece)
                             text.append(piece)
-                        }, onReasoning, onReasoningDelta, { usage -> transport.recordUsage(conn, usage, "chat_completions") })
+                        }, onReasoning, onReasoningDelta, { usage -> transport.recordUsage(conn, usage, "chat_completions") }, onWebSearch)
                         if (done) break
                     }
                 }

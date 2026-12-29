@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.moriafly.salt.ui.SaltColors
 import com.moriafly.salt.ui.SaltConfigs
+import com.moriafly.salt.ui.SaltDynamicColors
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import kotlin.math.abs
@@ -88,6 +91,102 @@ class SaltUiAlignmentTest {
             }
             assertEquals(dark, observed?.isDark, "rememberSpwPalette 应直接响应 SaltTheme.configs.isDarkTheme")
         }
+    }
+
+    @Test
+    fun `rememberSpwPalette preserves all four SPW window styles in light and dark modes`() {
+        data class ThemeCase(
+            val label: String,
+            val dark: Boolean,
+            val subBackground: Color,
+            val highlight: Color
+        )
+        val cases = listOf(
+            ThemeCase("Light None", false, Color(0x80FFFFFF), Color(0xFF0470E6)),
+            ThemeCase("Light Acrylic", false, Color(0x33FFFFFF), Color(0xFF0470E6)),
+            ThemeCase("Light Mica", false, Color(0xB9FFFFFF), Color(0xFF0470E6)),
+            ThemeCase("Light MicaAlt", false, Color(0x99FFFFFF), Color(0xFF0470E6)),
+            ThemeCase("Dark None", true, Color(0x08FFFFFF), Color(0xFF4CC2FF)),
+            ThemeCase("Dark Acrylic", true, Color(0x0DFFFFFF), Color(0xFF4CC2FF)),
+            ThemeCase("Dark Mica", true, Color(0x0DFFFFFF), Color(0xFF4CC2FF)),
+            ThemeCase("Dark MicaAlt", true, Color(0x0DFFFFFF), Color(0xFF4CC2FF)),
+            ThemeCase("Dark Wallpaper", true, Color(0x33000000), Color(0xFF4CC2FF))
+        )
+        for (case in cases) {
+            var observed: SpwPalette? = null
+            val colors = if (case.dark) {
+                SaltDynamicColors.default(
+                    dark = SaltColors.defaultDark(
+                        highlight = case.highlight,
+                        subBackground = case.subBackground
+                    )
+                )
+            } else {
+                SaltDynamicColors.default(
+                    light = SaltColors.defaultLight(
+                        highlight = case.highlight,
+                        subBackground = case.subBackground
+                    )
+                )
+            }
+            P1UiProbeTest.Harness(IntSize(400, 200)).use { h ->
+                h.scene.setContent {
+                    SaltTheme(
+                        configs = SaltConfigs.default(isDarkTheme = case.dark),
+                        dynamicColors = colors
+                    ) {
+                        observed = rememberSpwPalette()
+                    }
+                }
+                repeat(2) { h.frame() }
+            }
+            assertEquals(case.dark, observed?.isDark, "${case.label}: isDark mismatch")
+            assertEquals(case.subBackground, observed?.cardBg, "${case.label}: cardBg mismatch")
+            assertEquals(case.highlight, observed?.accentText, "${case.label}: accentText mismatch")
+        }
+    }
+
+    @Test
+    fun `rememberSpwPalette keeps high contrast dark default accent and follows custom system accent`() {
+        val defaultDarkHighlight = Color(0xFF4CC2FF)
+        val expectedDefaultDarkButton = Color(0xFF0088FF)
+        val customAccent = Color(0xFF8B5CF6)
+
+        fun capture(dark: Boolean, highlight: Color): SpwPalette {
+            var observed: SpwPalette? = null
+            val colors = if (dark) {
+                SaltDynamicColors.default(dark = SaltColors.defaultDark(highlight = highlight))
+            } else {
+                SaltDynamicColors.default(light = SaltColors.defaultLight(highlight = highlight))
+            }
+            P1UiProbeTest.Harness(IntSize(400, 200)).use { h ->
+                h.scene.setContent {
+                    SaltTheme(
+                        configs = SaltConfigs.default(isDarkTheme = dark),
+                        dynamicColors = colors
+                    ) {
+                        observed = rememberSpwPalette()
+                    }
+                }
+                repeat(2) { h.frame() }
+            }
+            return observed!!
+        }
+
+        val defaultDark = capture(dark = true, highlight = defaultDarkHighlight)
+        assertEquals(expectedDefaultDarkButton, defaultDark.accent)
+        assertEquals(defaultDarkHighlight, defaultDark.accentText)
+        assertEquals(expectedDefaultDarkButton.copy(alpha = 0.17f), defaultDark.userBubbleBg)
+
+        val customDark = capture(dark = true, highlight = customAccent)
+        assertEquals(customAccent, customDark.accent)
+        assertEquals(customAccent, customDark.accentText)
+        assertEquals(customAccent.copy(alpha = 0.17f), customDark.userBubbleBg)
+
+        val customLight = capture(dark = false, highlight = customAccent)
+        assertEquals(customAccent, customLight.accent)
+        assertEquals(customAccent, customLight.accentText)
+        assertEquals(customAccent.copy(alpha = 0.11f), customLight.userBubbleBg)
     }
 
     @Test

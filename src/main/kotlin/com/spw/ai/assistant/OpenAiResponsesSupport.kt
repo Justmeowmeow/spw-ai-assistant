@@ -438,6 +438,7 @@ internal class OpenAiResponsesRunner(
                     val errBody = transport.readResponseBody(conn, status)
                     if (status in 400..422 && ProviderWebSearch.hasResponsesWebSearch(body) &&
                         ProviderWebSearch.isWebSearchCompatibilityError(status, errBody)) {
+                        AuraLog.warn("Responses 内置联网搜索参数被拒绝（HTTP $status），已自动剥离并重试。")
                         onWebSearchDisabled()
                         val stripped = ProviderWebSearch.stripResponsesWebSearch(body)
                         transport.diagnostics?.compatibilityRetry()

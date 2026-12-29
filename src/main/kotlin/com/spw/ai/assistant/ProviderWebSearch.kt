@@ -20,6 +20,22 @@ internal object ProviderWebSearch {
     const val OPENROUTER_WEB_SEARCH_TYPE = "openrouter:web_search"
     private const val DEFAULT_MAX_USES = 3
 
+    fun supportsBuiltInWebSearch(provider: ApiProvider): Boolean = when (provider) {
+        ApiProvider.OPENAI,
+        ApiProvider.CHATGPT_SUBSCRIPTION,
+        ApiProvider.ANTHROPIC,
+        ApiProvider.DEEPSEEK,
+        ApiProvider.GEMINI,
+        ApiProvider.QWEN,
+        ApiProvider.ZHIPU,
+        ApiProvider.MOONSHOT,
+        ApiProvider.OPENROUTER -> true
+
+        ApiProvider.SILICONFLOW,
+        ApiProvider.OLLAMA,
+        ApiProvider.CUSTOM -> false
+    }
+
     fun supportsChatCompletionWebSearch(provider: ApiProvider): Boolean = when (provider) {
         ApiProvider.DEEPSEEK,
         ApiProvider.GEMINI,

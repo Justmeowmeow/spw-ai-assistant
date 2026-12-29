@@ -352,6 +352,13 @@ object SpwPlaybackQueueBridge {
         controllerCls.getMethod("clearPlaybackQueue").invoke(instance)
     }
 
+    /** 仅读取当前播放倍速（O(1)，不反射遍历整个播放队列）。 */
+    fun readPlaybackSpeed(): Float? = playbackHostQuery("读取 SPW 播放倍速") {
+        val (controllerCls, instance) = resolveController()
+        controllerCls.getMethod("getPlaybackSpeed").invoke(instance) as? Float
+            ?: throw ReflectiveOperationException("播放倍速类型不匹配")
+    }
+
     /** 读取当前播放状态快照（播放/暂停态、倍速、循环模式、队列长度与索引）。 */
     fun readPlaybackStatus(): HostPlaybackStatus? = playbackHostQuery("读取 SPW 播放控制器") {
         val (controllerCls, instance) = resolveController()

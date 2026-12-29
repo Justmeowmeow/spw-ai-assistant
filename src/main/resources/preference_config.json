@@ -39,6 +39,13 @@
           "default_value": true
         },
         {
+          "key": "ui.show_desktop_pet",
+          "type": "switch",
+          "title": "显示 Aura 桌面宠物",
+          "summary": "在桌面悬浮显示 Aura × SPW 音律小精灵，随播放与 AI 思考动态变化，支持悬停播控与桌面气泡快捷提问。默认关闭；保存后立即生效。",
+          "default_value": false
+        },
+        {
           "key": "ui.reduce_motion",
           "type": "switch",
           "title": "减少动效",
